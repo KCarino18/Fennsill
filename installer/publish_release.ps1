@@ -32,6 +32,13 @@ function Sync-Tree([string]$src, [string]$dst) {
     $rel = $_.FullName.Substring($src.Length).TrimStart('\', '/')
     if ($rel -match '(^|\\|/)(__pycache__|browsers|pages|inbox|\.pio)(\\|/|$)') { return }
     if ($_.Name -like '_debug_*') { return }
+    if ($_.Extension -eq '.log') { return }
+    $localOnly = @(
+      'bridge_token.txt', 'public_url.txt', 'color_deck.json', 'linked.json',
+      'live_jobs.json', 'autostart.json', 'panel_setup_done.json', 'setup_status.json',
+      'rotate_playlist.json', '_exe_check.txt'
+    )
+    if ($localOnly -contains $_.Name) { return }
     $target = Join-Path $dst $rel
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
     Copy-Item -LiteralPath $_.FullName -Destination $target -Force

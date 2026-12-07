@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FennsillDesk</AssemblyName>
-    <Version>0.1.34</Version>
+    <Version>0.1.35</Version>
     <Product>FennSill</Product>
     <Company>FennSill</Company>
     <ApplicationIcon>fennsill.ico</ApplicationIcon>
