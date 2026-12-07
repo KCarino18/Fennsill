@@ -71,3 +71,10 @@ releases/
 
 connector/mcp_http_server.log
 
+# Local factory staging and a saved color deck
+factory/_stage/
+connector/color_deck.json
+
+# PlatformIO build output and downloaded libraries
+**/.pio/
+

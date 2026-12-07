@@ -1071,12 +1071,27 @@ def _index() -> str:
     return '<div class="index-grid">' + "".join(parts) + "</div>"
 
 
+SHIPPED = {
+    "MS-10": "Hosted MCP is what buyers install. The local host app is deprecated.",
+    "SM-145": "V1 is hosted only. The buyer does not run a server.",
+    "SM-146": "The Agent pulls the job and pushes the frame over USB.",
+    "SM-147": "Device key, account bearer, and the storage rules are how the server behaves.",
+    "SM-148": "One cloud process serves the site and /mcp, on SQLite.",
+    "MS-13": "One URL, one bearer header, and the current tool list.",
+    "SM-049": "list_panels, push_artifact, and start_live_update are live.",
+    "FN-030": "The panel sends READY, version, id, and serial on connect.",
+    "FN-032": "1024-byte chunks, a CRC on each chunk, ACK or NAK.",
+    "FN-035": "Signed update, with install and skip on the panel buttons.",
+    "MS-14": "Desk, Factory, and the Agent already use mcp.fennsill.com.",
+}
+
+
 def _check_table() -> str:
     rows = []
     for item in ITEMS:
         if item["verdict"] != "close":
             continue
-        reason = item["done"].split(". ")[0].rstrip(".")
+        reason = SHIPPED.get(item["id"], item["why"])
         rows.append(
             "<tr>"
             f'<td class="id">{escape(item["id"])}</td>'
@@ -1147,7 +1162,22 @@ def build_html() -> str:
 <meta charset="utf-8">
 <title>FennSill V1 Plan</title>
 <style>
-  @page {{ size: letter; margin: 0; }}
+  @page {{
+    size: letter;
+    margin: 0.58in 0.68in 0.62in 0.68in;
+    @bottom-left {{
+      content: "23 November 2026  ·  v0.1.27";
+      font-family: "Segoe UI", sans-serif;
+      font-size: 8pt;
+      color: #444;
+    }}
+    @bottom-right {{
+      content: counter(page) " / " counter(pages);
+      font-family: "Segoe UI", sans-serif;
+      font-size: 8pt;
+      color: #444;
+    }}
+  }}
   * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0; padding: 0;
@@ -1241,6 +1271,7 @@ def build_html() -> str:
     margin: 0 0 8px;
     background: #fff;
   }}
+  table.sheet thead {{ display: table-header-group; }}
   table.sheet th {{
     text-align: left;
     font-size: 7.5pt;
@@ -1330,8 +1361,8 @@ def build_html() -> str:
   </div>
 </header>
 {COVER}
-<section class="break">
-  <h2>Check these off</h2>
+<section>
+  <h2 class="follow">Check these off</h2>
   <p class="lede">The feature is already in the firmware, the cloud, or the Windows apps. Check the card.</p>
   {_check_table()}
 </section>
@@ -1403,21 +1434,8 @@ def build_pdf() -> Path:
             path=str(OUT),
             format="Letter",
             print_background=True,
-            margin={"top": "0.55in", "right": "0.62in", "bottom": "0.62in", "left": "0.62in"},
-            display_header_footer=True,
-            header_template=(
-                "<div style=\"width:100%; font-size:8px; font-family: Arial Narrow, Segoe UI, sans-serif; "
-                "letter-spacing:0.16em; color:#111; padding: 0 0.55in;\">"
-                "FENNSILL<span style=\"float:right; letter-spacing:0.12em;\">PRODUCT PLAN</span>"
-                "</div>"
-            ),
-            footer_template=(
-                "<div style=\"width:100%; font-size:8px; font-family: Segoe UI, sans-serif; "
-                "color:#333; padding: 0 0.55in; display:flex; justify-content:space-between;\">"
-                "<span>23 November 2026 · v0.1.27</span>"
-                "<span><span class=\"pageNumber\"></span> / <span class=\"totalPages\"></span></span>"
-                "</div>"
-            ),
+            prefer_css_page_size=True,
+            margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
         )
         browser.close()
 

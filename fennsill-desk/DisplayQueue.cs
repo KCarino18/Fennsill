@@ -39,14 +39,31 @@ static class DisplayQueue
     {
         var path = QueuePath(root);
         if (!File.Exists(path)) return new QueueState();
+        // Never treat a lock timeout as an empty queue — that made Remove look
+        // like it wiped every row while the Agent held the sidecar lock.
+        Exception? last = null;
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            try
+            {
+                using var _ = AcquireSidecarLock(root);
+                return ParseUnlocked(path);
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                Thread.Sleep(50);
+            }
+        }
         try
         {
-            using var _ = AcquireSidecarLock(root);
+            // Last resort: read without the lock rather than returning empty.
             return ParseUnlocked(path);
         }
         catch
         {
-            return new QueueState();
+            if (last != null) throw last;
+            throw;
         }
     }
 
@@ -143,7 +160,8 @@ static class DisplayQueue
         };
         var json = rootObj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, json, Encoding.UTF8);
+        // No BOM — Python json.loads rejects UTF-8 BOM and crashed the Agent.
+        File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tmp, path, overwrite: true);
     }
 
@@ -185,6 +203,28 @@ static class DisplayQueue
         }
         TryDelete(removed.PreviewPath);
         TryDelete(removed.FramePath);
+        return removed;
+    }
+
+    /// <summary>Drop every queued page (Desk close). Bumps generation if one was showing.</summary>
+    public static List<Item> ClearAll(string root)
+    {
+        var path = QueuePath(root);
+        List<Item> removed;
+        using (AcquireSidecarLock(root))
+        {
+            var state = ParseUnlocked(path);
+            removed = state.Items.ToList();
+            var generation = state.Generation;
+            if (removed.Any(i => string.Equals(i.Status, "showing", StringComparison.OrdinalIgnoreCase)))
+                generation += 1;
+            WriteUnlocked(path, new List<Item>(), generation);
+        }
+        foreach (var item in removed)
+        {
+            TryDelete(item.PreviewPath);
+            TryDelete(item.FramePath);
+        }
         return removed;
     }
 

@@ -33,6 +33,8 @@ from security_artifact import (  # noqa: E402
 _REPO = CLOUD_ROOT.parent
 if str(_REPO / "connector") not in sys.path:
     sys.path.insert(0, str(_REPO / "connector"))
+if str(_REPO / "firmware") not in sys.path:
+    sys.path.insert(0, str(_REPO / "firmware"))
 if str(_REPO / "templates") not in sys.path:
     sys.path.insert(0, str(_REPO / "templates"))
 
@@ -234,7 +236,7 @@ async def api_heartbeat(request: Request) -> Response:
     if not auth:
         return _json(401, {"error": "Device token required."})
     try:
-        return _json(200, store.heartbeat(auth))
+        return _json(200, store.heartbeat(auth, request.query_params.get("model")))
     except store.StoreError as exc:
         return _store_error(exc)
 
@@ -377,6 +379,8 @@ def push_chart(
     unit: str = "",
     subtitle: str = "",
     hold_sec: int = 0,
+    slot: str = "",
+    explanations: list[str] | None = None,
 ) -> str:
     try:
         user = _mcp_user(ctx)
@@ -389,24 +393,52 @@ def push_chart(
             unit=unit,
             subtitle=subtitle,
             require_device_id=True,
+            slot=slot,
+            explanations=explanations,
         )
-        html = render_chart_html(
-            title=clean["title"],
-            labels=clean["labels"],
-            values=clean["values"],
-            chart_type=clean["chart_type"],
-            unit=clean["unit"],
-            subtitle=clean["subtitle"],
-        )
-        result = store.enqueue_job(
-            user_id=int(user["id"]),
-            device_id=clean["device_id"],
-            job_type="push",
-            html=html,
-            svg=None,
-            title=clean["title"],
-            hold_sec=hold_sec,
-        )
+        model = store.device_model(int(user["id"]), clean["device_id"])
+        if model == "FS-CT7":
+            import json as _json
+
+            payload = _json.dumps(
+                {
+                    "kind": "chart",
+                    "slot": clean["slot"],
+                    "title": clean["title"],
+                    "chart_type": clean["chart_type"],
+                    "unit": clean["unit"],
+                    "subtitle": clean["subtitle"],
+                    "labels": clean["labels"],
+                    "values": clean["values"],
+                    "explanations": clean["explanations"],
+                }
+            )
+            result = store.enqueue_job(
+                user_id=int(user["id"]),
+                device_id=clean["device_id"],
+                job_type="push",
+                title=clean["title"],
+                hold_sec=0,
+                payload=payload,
+            )
+        else:
+            html = render_chart_html(
+                title=clean["title"],
+                labels=clean["labels"],
+                values=clean["values"],
+                chart_type=clean["chart_type"],
+                unit=clean["unit"],
+                subtitle=clean["subtitle"],
+            )
+            result = store.enqueue_job(
+                user_id=int(user["id"]),
+                device_id=clean["device_id"],
+                job_type="push",
+                html=html,
+                svg=None,
+                title=clean["title"],
+                hold_sec=hold_sec,
+            )
         return _tool_result(
             _wait_for_job(int(user["id"]), result["job_id"], result["device_id"])
         )
@@ -424,11 +456,26 @@ def push_artifact(
     svg: str | None = None,
     title: str = "",
     hold_sec: int = 0,
+    width: int | None = None,
+    height: int | None = None,
+    slot: str = "",
 ) -> str:
     try:
         user = _mcp_user(ctx)
         args = validate_artifact_args(html=html, svg=svg, device_id=device_id)
         title_clean = require_string(title or "", "title", allow_empty=True, max_chars=80)
+        model = store.device_model(int(user["id"]), args["device_id"])
+        page_w = 0
+        page_h = 0
+        if model == "FS-CT7":
+            from artifact_frame import normalize_page_size
+
+            page_w, page_h = normalize_page_size(width, height)
+        page_key = ""
+        if model == "FS-CT7":
+            from usb_protocol import stable_slot
+
+            page_key = stable_slot(slot, title_clean)
         result = store.enqueue_job(
             user_id=int(user["id"]),
             device_id=args["device_id"],
@@ -436,12 +483,17 @@ def push_artifact(
             html=args["html"],
             svg=args["svg"],
             title=title_clean,
-            hold_sec=hold_sec,
+            feed_kind=page_key or None,
+            hold_sec=0 if model == "FS-CT7" else hold_sec,
+            page_w=page_w,
+            page_h=page_h,
         )
         return _tool_result(
             _wait_for_job(int(user["id"]), result["job_id"], result["device_id"])
         )
     except SecurityError as exc:
+        return _tool_result({"ok": False, "error": str(exc)})
+    except ValueError as exc:
         return _tool_result({"ok": False, "error": str(exc)})
     except store.StoreError as exc:
         return _tool_result({"ok": False, "error": exc.message, "code": exc.code})

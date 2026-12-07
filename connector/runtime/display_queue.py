@@ -60,46 +60,84 @@ def clamp_hold_sec(value) -> int:
     return max(0, min(n, MAX_HOLD_SEC))
 
 
+class QueueLockError(OSError):
+    """Could not acquire the shared Desk/Agent queue lock in time."""
+
+
+class QueueParseError(ValueError):
+    """Queue JSON was unreadable; must not be overwritten with an empty queue."""
+
+
+def _lock_path_for(path: Path) -> Path:
+    # Match Desk: display_queue.json.lock (not Path.with_suffix tricks).
+    return Path(str(path) + ".lock")
+
+
 @contextmanager
 def _file_lock(path: Path):
+    """Exclusive lock compatible with Desk's FileShare.None on the .lock file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_suffix(path.suffix + ".lock")
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
-    try:
+    lock_path = _lock_path_for(path)
+    deadline = time.time() + 8.0
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_ALWAYS = 4
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+        handle = INVALID_HANDLE_VALUE
+        while True:
+            handle = kernel32.CreateFileW(
+                str(lock_path),
+                GENERIC_READ | GENERIC_WRITE,
+                0,  # FILE_SHARE_NONE — same as Desk FileShare.None
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            if handle != INVALID_HANDLE_VALUE:
+                break
+            if time.time() >= deadline:
+                raise QueueLockError(f"Timeout locking {lock_path}")
+            time.sleep(0.05)
         try:
-            if os.fstat(fd).st_size < 1:
-                os.write(fd, b"\0")
-                os.lseek(fd, 0, os.SEEK_SET)
+            yield
+        finally:
+            kernel32.CloseHandle(handle)
+        return
+
+    fd = None
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+            break
         except OSError:
-            pass
-        if sys.platform == "win32":
-            import msvcrt
+            if time.time() >= deadline:
+                raise QueueLockError(f"Timeout locking {lock_path}")
+            time.sleep(0.05)
+    try:
+        import fcntl
 
-            deadline = time.time() + 8.0
-            while True:
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.time() >= deadline:
-                        raise
-                    time.sleep(0.05)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    raise QueueLockError(f"Timeout locking {lock_path}")
+                time.sleep(0.05)
         yield
     finally:
         try:
-            if sys.platform == "win32":
-                import msvcrt
+            import fcntl
 
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
             pass
         try:
@@ -124,15 +162,25 @@ def _atomic_write(path: Path, payload: dict) -> None:
     os.replace(str(tmp), str(path))
 
 
-def _parse_queue_unlocked(path: Path) -> dict:
+def _parse_queue_unlocked(path: Path, *, allow_empty_missing: bool = True) -> dict:
     if not path.is_file():
+        if allow_empty_missing:
+            return _empty()
+        raise QueueParseError(f"Queue file missing: {path}")
+    try:
+        # Desk (C# Encoding.UTF8) may write a BOM — utf-8-sig strips it.
+        raw_text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise QueueParseError(str(exc)) from exc
+    if not raw_text.strip():
         return _empty()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return _empty()
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        # Torn read / partial write — never treat as empty or we wipe the queue.
+        raise QueueParseError(str(exc)) from exc
     if not isinstance(data, dict):
-        return _empty()
+        raise QueueParseError("Queue root must be an object")
     items = data.get("items")
     if not isinstance(items, list):
         items = []
@@ -168,10 +216,23 @@ def _parse_queue_unlocked(path: Path) -> dict:
     }
 
 
+def _read_queue_retry(path: Path) -> dict:
+    """Read under an already-held lock; retry briefly on torn JSON."""
+    last_exc: Exception | None = None
+    for _ in range(10):
+        try:
+            return _parse_queue_unlocked(path)
+        except QueueParseError as exc:
+            last_exc = exc
+            time.sleep(0.05)
+    assert last_exc is not None
+    raise last_exc
+
+
 def load_queue() -> dict:
     path = queue_path()
     with _file_lock(path):
-        return _parse_queue_unlocked(path)
+        return _read_queue_retry(path)
 
 
 def save_queue(data: dict) -> dict:
@@ -191,7 +252,7 @@ def _mutate(mutator: Callable[[dict], object]) -> object:
     """Read-modify-write under one lock so Desk remove cannot be overwritten."""
     path = queue_path()
     with _file_lock(path):
-        data = _parse_queue_unlocked(path)
+        data = _read_queue_retry(path)
         result = mutator(data)
         payload = {
             "version": 1,

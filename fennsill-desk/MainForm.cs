@@ -123,9 +123,8 @@ public class MainForm : Form
     static string ShortVersion()
     {
         var raw = Application.ProductVersion ?? "";
-        var parts = raw.Split('.');
-        if (parts.Length >= 3)
-            return string.Join('.', parts.Take(3));
+        var m = System.Text.RegularExpressions.Regex.Match(raw, @"\d+\.\d+\.\d+");
+        if (m.Success) return m.Value;
         return string.IsNullOrWhiteSpace(raw) ? "?" : raw;
     }
 
@@ -850,6 +849,29 @@ public class MainForm : Form
             "FennSill",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        // Closing Desk drops the local play queue; Agent stops holding/advancing.
+        try
+        {
+            var cleared = DisplayQueue.ClearAll(_root);
+            var pending = cleared
+                .Where(i =>
+                    !string.IsNullOrWhiteSpace(i.JobId) &&
+                    !string.Equals(i.Status, "showing", StringComparison.OrdinalIgnoreCase))
+                .Select(i => DisplayQueue.CompleteCloudJobAsync(
+                    i.JobId, false, "desk closed — queue cleared"))
+                .ToArray();
+            if (pending.Length > 0)
+                Task.WaitAll(pending, TimeSpan.FromSeconds(3));
+        }
+        catch
+        {
+            /* best-effort */
+        }
+        base.OnFormClosing(e);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

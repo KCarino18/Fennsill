@@ -144,6 +144,20 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE push_jobs ADD COLUMN hold_sec INTEGER NOT NULL DEFAULT 0"
             )
+        if "payload" not in cols:
+            conn.execute("ALTER TABLE push_jobs ADD COLUMN payload TEXT")
+        if "page_w" not in cols:
+            conn.execute("ALTER TABLE push_jobs ADD COLUMN page_w INTEGER NOT NULL DEFAULT 0")
+        if "page_h" not in cols:
+            conn.execute("ALTER TABLE push_jobs ADD COLUMN page_h INTEGER NOT NULL DEFAULT 0")
+        device_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        if "model" not in device_cols:
+            conn.execute(
+                "ALTER TABLE devices ADD COLUMN model TEXT NOT NULL DEFAULT 'FS-EK7'"
+            )
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
@@ -426,7 +440,7 @@ def list_devices(user_id: int) -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT device_id, label, linked_at, last_seen_at
+            SELECT device_id, label, linked_at, last_seen_at, model
             FROM devices WHERE user_id = ? ORDER BY linked_at DESC
             """,
             (user_id,),
@@ -442,6 +456,8 @@ def list_devices(user_id: int) -> list[dict]:
                 "linked_at": r["linked_at"],
                 "last_seen_at": r["last_seen_at"],
                 "online": online,
+                "model": (r["model"] or "FS-EK7"),
+                "touch": 1 if (r["model"] or "") == "FS-CT7" else 0,
             }
         )
     return out
@@ -453,9 +469,17 @@ def me(user_id: int, email: str) -> dict:
     return {"email": email, **sub, "devices": list_devices(user_id)}
 
 
-def heartbeat(device_auth: dict) -> dict:
+def normalize_model(value: str | None) -> str | None:
+    text = str(value or "").strip().upper()
+    if text in ("FS-EK7", "FS-CT7"):
+        return text
+    return None
+
+
+def heartbeat(device_auth: dict, model: str | None = None) -> dict:
     user_id = device_auth["user_id"]
     device_id = device_auth["device_id"]
+    reported = normalize_model(model)
     with connect() as conn:
         sub = get_subscription(conn, user_id)
         if sub and sub["status"] == "inactive":
@@ -464,16 +488,30 @@ def heartbeat(device_auth: dict) -> dict:
             raise StoreError("subscription_inactive", "Subscription inactive.", 403)
         # pending or open period: record activation
         now = stamp()
-        cur = conn.execute(
-            """
-            UPDATE devices SET last_seen_at = ?
-            WHERE user_id = ? AND device_id = ?
-            """,
-            (now, user_id, device_id),
-        )
+        if reported:
+            cur = conn.execute(
+                """
+                UPDATE devices SET last_seen_at = ?, model = ?
+                WHERE user_id = ? AND device_id = ?
+                """,
+                (now, reported, user_id, device_id),
+            )
+        else:
+            cur = conn.execute(
+                """
+                UPDATE devices SET last_seen_at = ?
+                WHERE user_id = ? AND device_id = ?
+                """,
+                (now, user_id, device_id),
+            )
         if cur.rowcount == 0:
             raise StoreError("forbidden", "Device not linked.", 403)
-    return {"ok": True, "device_id": device_id, "last_seen_at": now}
+        row = conn.execute(
+            "SELECT model FROM devices WHERE user_id = ? AND device_id = ?",
+            (user_id, device_id),
+        ).fetchone()
+    stored = (row["model"] if row else None) or "FS-EK7"
+    return {"ok": True, "device_id": device_id, "last_seen_at": now, "model": stored}
 
 
 def _check_rate(conn, user_id: int, device_id: str) -> None:
@@ -504,6 +542,17 @@ def clamp_hold_sec(value) -> int:
     return max(0, min(n, MAX_HOLD_SEC))
 
 
+def device_model(user_id: int, device_id: str) -> str:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT model FROM devices WHERE user_id = ? AND device_id = ?",
+            (user_id, device_id.strip().upper()),
+        ).fetchone()
+    if not row:
+        raise StoreError("forbidden", "Device not linked to this account.", 403)
+    return row["model"] or "FS-EK7"
+
+
 def enqueue_job(
     *,
     user_id: int,
@@ -515,6 +564,9 @@ def enqueue_job(
     feed_kind: str | None = None,
     interval_sec: int | None = None,
     hold_sec: int | None = 0,
+    payload: str | None = None,
+    page_w: int = 0,
+    page_h: int = 0,
 ) -> dict:
     device_id = device_id.strip().upper()
     if job_type not in ("push", "live_start", "live_stop"):
@@ -531,7 +583,13 @@ def enqueue_job(
         if job_type == "push":
             has_html = isinstance(html, str) and bool(html.strip())
             has_svg = isinstance(svg, str) and bool(svg.strip())
-            if has_html == has_svg:
+            has_payload = isinstance(payload, str) and bool(payload.strip())
+            if has_payload:
+                if has_html or has_svg:
+                    raise StoreError("bad_request", "A color deck card does not also take html or svg.")
+                if len(payload) > MAX_ARTIFACT_CHARS:
+                    raise StoreError("bad_request", "payload is too large.")
+            elif has_html == has_svg:
                 raise StoreError("bad_request", "Send either html or svg.")
             if has_html and len(html) > MAX_ARTIFACT_CHARS:
                 raise StoreError("bad_request", "html is too large.")
@@ -544,8 +602,8 @@ def enqueue_job(
             """
             INSERT INTO push_jobs
             (id, user_id, device_id, job_type, html, svg, title, feed_kind, interval_sec,
-             hold_sec, status, error, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', ?, ?)
+             hold_sec, payload, page_w, page_h, status, error, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', ?, ?)
             """,
             (
                 job_id,
@@ -558,6 +616,9 @@ def enqueue_job(
                 feed_kind,
                 interval_sec,
                 hold if job_type == "push" else 0,
+                payload if job_type == "push" and payload else None,
+                int(page_w or 0) if job_type == "push" else 0,
+                int(page_h or 0) if job_type == "push" else 0,
                 now,
                 now,
             ),
@@ -624,6 +685,24 @@ def claim_next_job(device_auth: dict) -> dict | None:
             hold = int(claimed["hold_sec"] or 0)
         except (KeyError, TypeError, ValueError):
             hold = 0
+        model_row = conn.execute(
+            "SELECT model FROM devices WHERE user_id = ? AND device_id = ?",
+            (user_id, device_id),
+        ).fetchone()
+        model = (model_row["model"] if model_row else None) or "FS-EK7"
+        payload = None
+        page_w = 0
+        page_h = 0
+        try:
+            payload = claimed["payload"]
+        except (KeyError, IndexError):
+            payload = None
+        try:
+            page_w = int(claimed["page_w"] or 0)
+            page_h = int(claimed["page_h"] or 0)
+        except (KeyError, IndexError, TypeError, ValueError):
+            page_w = 0
+            page_h = 0
         return {
             "job_id": claimed["id"],
             "device_id": claimed["device_id"],
@@ -635,6 +714,10 @@ def claim_next_job(device_auth: dict) -> dict | None:
             "interval_sec": claimed["interval_sec"],
             "hold_sec": hold,
             "status": claimed["status"],
+            "payload": payload,
+            "page_w": page_w,
+            "page_h": page_h,
+            "model": model,
         }
 
 

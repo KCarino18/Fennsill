@@ -38,6 +38,9 @@ sys.path.insert(0, str(ROOT))
 
 from device_crypto import (  # noqa: E402
     LEDGER_PATH,
+    MODEL_COLOR,
+    MODEL_EINK,
+    MODELS,
     append_ledger,
     device_secret,
     key_fingerprint,
@@ -64,30 +67,22 @@ SKETCH = _sketch_path()
 
 
 def _read_line(ser, timeout=8.0) -> str:
+    """Read one complete line. Keep a partial line until its newline arrives."""
     deadline = time.time() + timeout
-    buf = b""
+    buf = getattr(ser, "_fennsill_buf", b"") or b""
     while time.time() < deadline:
+        if b"\n" in buf:
+            line, _, buf = buf.partition(b"\n")
+            ser._fennsill_buf = buf
+            return line.decode("ascii", "replace").strip()
         waiting = getattr(ser, "in_waiting", 0) or 0
         chunk = ser.read(waiting or 1)
         if chunk:
             buf += chunk
-            if b"\n" in buf:
-                line, _, rest = buf.partition(b"\n")
-                # Keep leftover bytes for the next read (multi-line bursts).
-                if rest:
-                    try:
-                        ser._fennsill_buf = getattr(ser, "_fennsill_buf", b"") + rest
-                    except Exception:
-                        pass
-                return line.decode("ascii", "replace").strip()
         else:
-            pending = getattr(ser, "_fennsill_buf", b"")
-            if pending and b"\n" in pending:
-                line, _, rest = pending.partition(b"\n")
-                ser._fennsill_buf = rest
-                return line.decode("ascii", "replace").strip()
             time.sleep(0.02)
-    return buf.decode("ascii", "replace").strip()
+    ser._fennsill_buf = buf
+    return ""
 
 
 def _exchange(ser, command: str, timeout=8.0, expect: str | None = None) -> str:
@@ -121,10 +116,13 @@ def open_port(port: str):
     ser.baudrate = 115200
     ser.timeout = 0.2
     ser.write_timeout = 3
+    # Do not pulse DTR/RTS. On the color CH343 that pulse is the ESP reset,
+    # and on the e-ink XIAO it enters download mode.
     ser.dtr = False
     ser.rts = False
     ser.open()
-    time.sleep(0.3)
+    if not _is_color_uart(port):
+        time.sleep(0.3)
     return ser
 
 
@@ -296,6 +294,154 @@ def flash_firmware(port: str, sketch: Path = SKETCH, fqbn: str = FQBN, *, erase:
 
 
 
+def _color_bins():
+    build = REPO / "firmware" / "fennsill-color" / ".pio" / "build" / "waveshare7"
+    boot = build / "bootloader.bin"
+    parts = build / "partitions.bin"
+    app = build / "firmware.bin"
+    app0 = Path.home() / ".platformio" / "packages" / "framework-arduinoespressif32@3.20014.231204" / "tools" / "partitions" / "boot_app0.bin"
+    if not (boot.is_file() and parts.is_file() and app.is_file() and app0.is_file()):
+        raise RuntimeError(
+            "Color firmware is not built. From the repo run: "
+            "py -3 -m platformio run -d firmware/fennsill-color"
+        )
+    return boot, parts, app0, app
+
+
+def _enter_color_download(port: str) -> None:
+    import serial
+
+    ser = serial.Serial(port, 115200, timeout=0.2)
+    try:
+        ser.dtr = False
+        ser.rts = False
+        time.sleep(0.05)
+        ser.rts = True
+        ser.dtr = False
+        time.sleep(0.05)
+        ser.rts = False
+        ser.dtr = True
+        time.sleep(0.05)
+        ser.dtr = False
+        time.sleep(0.3)
+    finally:
+        ser.close()
+
+
+def _color_esptool(port: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        _esptool_cmd(
+            "--port",
+            port,
+            "--baud",
+            "460800",
+            "--before",
+            "no-reset",
+            "--after",
+            "no-reset",
+            *args,
+        ),
+        capture_output=True,
+        text=True,
+    )
+
+
+def flash_color_firmware(port: str) -> None:
+    boot, parts, app0, app = _color_bins()
+    _enter_color_download(port)
+    wiped = _color_esptool(port, "erase-flash")
+    if wiped.returncode != 0:
+        raise RuntimeError((wiped.stderr or wiped.stdout or "color erase failed").strip())
+    _enter_color_download(port)
+    cmd = _esptool_cmd(
+        "--port",
+        port,
+        "--baud",
+        "460800",
+        "--before",
+        "no-reset",
+        "--after",
+        "hard-reset",
+        "write-flash",
+        "--flash-mode",
+        "dio",
+        "--flash-freq",
+        "80m",
+        "--flash-size",
+        "16MB",
+        "0x0",
+        str(boot),
+        "0x8000",
+        str(parts),
+        "0xe000",
+        str(app0),
+        "0x10000",
+        str(app),
+    )
+    print("Installing Fennsill color firmware:", " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
+    time.sleep(2.0)
+
+
+def _is_color_uart(port_name: str) -> bool:
+    from serial.tools import list_ports
+
+    for port in list_ports.comports():
+        if port.device == port_name and getattr(port, "vid", None) == 0x1A86 and getattr(port, "pid", None) == 0x55D3:
+            return True
+    return False
+
+
+def assert_color_port(port_name: str, *, require_mac: bool = True) -> None:
+    """Color boards answer on native USB or the CH343 UART socket. Never the e-ink MAC."""
+    from serial.tools import list_ports
+
+    match = None
+    for port in list_ports.comports():
+        if port.device == port_name:
+            match = port
+            break
+    if match is None:
+        raise RuntimeError(f"{port_name} is not plugged in")
+    vid = getattr(match, "vid", None)
+    pid = getattr(match, "pid", None)
+    native = vid in (0x303A, 0x2886)
+    uart = vid == 0x1A86 and pid == 0x55D3
+    if not native and not uart:
+        raise RuntimeError(
+            f"{port_name} is not a Waveshare color panel port. "
+            "Use the UART socket (CH343) or the panel USB socket."
+        )
+    # The CH343 socket is only on the color panel. A check must not reset it.
+    if uart and not require_mac:
+        return
+    ready = {}
+    try:
+        from panel_ports import probe_fennsill
+
+        ser = open_port(port_name)
+        try:
+            ready = probe_fennsill(ser, timeout=1.2) or {}
+        finally:
+            ser.close()
+    except Exception:
+        ready = {}
+    if ready:
+        if uart or (ready.get("panel") == "color" and ready.get("touch") == "1"):
+            return
+        raise RuntimeError(f"{port_name} answered READY without panel=color touch=1. Refusing FS-CT7.")
+    _enter_color_download(port_name)
+    try:
+        out = _color_esptool(port_name, "read-mac")
+        text = (out.stdout or "") + (out.stderr or "")
+    except (subprocess.TimeoutExpired, OSError):
+        text = ""
+    if "44:b1:76:b0:83:e8" in text.lower():
+        raise RuntimeError(f"{port_name} is the e-ink panel. Refusing FS-CT7.")
+    if "mac" not in text.lower():
+        raise RuntimeError(f"Could not read a MAC from {port_name}. Refusing FS-CT7.")
+
+
 def lock_serial(ser, box_serial: str) -> None:
     reply = _exchange(ser, f"SERIALSET {box_serial}", expect="OK")
     if reply == "OK":
@@ -304,6 +450,20 @@ def lock_serial(ser, box_serial: str) -> None:
         print(f"Serial already locked on device ({reply})")
         return
     raise RuntimeError(f"SERIALSET failed: {reply}")
+
+
+def lock_model(ser, model: str) -> None:
+    reply = _exchange(ser, f"MODELSET {model}", expect="OK")
+    if reply == "OK":
+        return
+    if "model locked" in reply.lower():
+        again = read_identity(ser)
+        current = ((again.get("ready") or {}).get("model") or "").upper()
+        if current == model:
+            print(f"Model already locked: {model}")
+            return
+        raise RuntimeError(f"Panel model is already {current or 'unknown'}")
+    raise RuntimeError(f"MODELSET failed: {reply}")
 
 
 def lock_key(ser, secret_hex: str) -> None:
@@ -340,17 +500,32 @@ def provision(
     flash: bool = True,
     box_serial: str | None = None,
     master_path: Path | None = None,
+    model: str = MODEL_EINK,
 ) -> dict:
-    # Refuse random COM devices before any flash or KEYSET.
-    assert_factory_flash_port(port)
-    if flash:
-        flash_firmware(port)
-        time.sleep(2.0)
+    model = (model or MODEL_EINK).strip().upper()
+    if model not in MODELS:
+        raise RuntimeError("model must be FS-EK7 or FS-CT7")
+    # Refuse the wrong board before any flash or KEYSET.
+    if model == MODEL_COLOR:
+        assert_color_port(port)
+        if flash:
+            flash_color_firmware(port)
+    else:
+        assert_factory_flash_port(port)
+        if flash:
+            flash_firmware(port)
+            time.sleep(2.0)
 
     master = load_master(master_path)
     ser = open_port(port)
     try:
         ident = read_identity(ser)
+        ready = ident.get("ready") or {}
+        if model == MODEL_COLOR:
+            if ready.get("panel") != "color" or ready.get("touch") != "1":
+                raise RuntimeError("FS-CT7 requires READY panel=color touch=1")
+        elif ready.get("panel") == "color":
+            raise RuntimeError("FS-EK7 cannot be locked onto a color panel")
         device_id = ident["device_id"]
         if not device_id.startswith("FS") or len(device_id) < 10:
             raise RuntimeError(f"Bad device id from panel: {device_id!r}")
@@ -369,6 +544,8 @@ def provision(
         else:
             box_serial = serial_now
             print(f"Serial already locked: {box_serial}")
+
+        lock_model(ser, model)
 
         if key_is_locked(ident["key"]):
             print("Device reports key locked — verifying challenge")
@@ -393,11 +570,13 @@ def provision(
             key_fp=fp,
             fw_version=final.get("fw_version") or ident.get("fw_version") or "",
             port=port,
+            model=model,
             secret_hex=secret,
         )
         return {
             "port": port,
             "device_id": device_id,
+            "model": model,
             "serial": box_serial,
             "key_fingerprint": fp,
             "fw_version": final.get("fw_version"),
@@ -416,6 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", help="COM port (e.g. COM7). Omit to list candidates.")
     parser.add_argument("--no-flash", action="store_true", help="Only lock serial/key (firmware already on panel)")
     parser.add_argument("--serial", help="Force box serial FS-YYMM-NNNNNN")
+    parser.add_argument("--model", default=MODEL_EINK, help="FS-EK7 e-ink or FS-CT7 color touch")
     parser.add_argument("--list", action="store_true", help="List USB panel candidates")
     parser.add_argument("--check", action="store_true", help="Verify --port is an e-ink XIAO target")
     parser.add_argument("--json", action="store_true", help="Machine-readable output for FennsillFactory.exe")
@@ -424,7 +604,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         if not args.port:
             raise SystemExit("--check needs --port")
-        target = assert_factory_flash_port(args.port)
+        chosen = (args.model or MODEL_EINK).strip().upper()
+        if chosen == MODEL_COLOR:
+            assert_color_port(args.port, require_mac=False)
+            target = {
+                "port": args.port,
+                "kind": "color",
+                "reason": "Color touch panel (FS-CT7)",
+                "model": MODEL_COLOR,
+            }
+        elif _is_color_uart(args.port):
+            raise SystemExit(
+                f"{args.port} is the color touch UART. Choose FS-CT7, then Check again."
+            )
+        else:
+            target = assert_factory_flash_port(args.port)
         if args.json:
             print(json.dumps({"ok": True, "target": target}, default=str))
         else:
@@ -451,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
         args.port,
         flash=not args.no_flash,
         box_serial=args.serial,
+        model=args.model,
     )
     if args.json:
         print(json.dumps({"ok": True, **result}, default=str))

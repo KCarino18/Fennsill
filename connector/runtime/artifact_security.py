@@ -105,11 +105,19 @@ def validate_artifact_args(arguments=None, *, html=None, svg=None, device_id=Non
     if arguments is not None:
         if not isinstance(arguments, dict):
             raise SecurityError("arguments must be a JSON object.")
-        unexpected = set(arguments) - {"html", "svg", "title", "device_id"}
+        unexpected = set(arguments) - {
+            "html",
+            "svg",
+            "title",
+            "device_id",
+            "hold_sec",
+            "width",
+            "height",
+        }
         if unexpected:
             raise SecurityError(
-                "push_artifact only accepts html or svg (optional title/device_id). "
-                "For graphs from data points, call push_chart instead."
+                "push_artifact only accepts html or svg (optional title, device_id, "
+                "hold_sec, width, height). For graphs from data points, call push_chart instead."
             )
         html = arguments.get("html", html)
         svg = arguments.get("svg", svg)
@@ -154,6 +162,8 @@ def validate_chart_args(
     unit: str = "",
     subtitle: str = "",
     require_device_id: bool = False,
+    slot: str = "",
+    explanations: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Validate push_chart structured inputs. Returns normalized fields."""
     if require_device_id or device_id is not None:
@@ -202,6 +212,23 @@ def validate_chart_args(
         clean_labels.append(lab_s)
         clean_values.append(num)
 
+    from usb_protocol import stable_slot
+
+    slot_text = require_string(slot or "", "slot", allow_empty=True, max_chars=32).strip()
+    if slot_text and not all(c.isalnum() or c == "-" for c in slot_text):
+        raise SecurityError("slot may only contain letters, digits, and hyphens.")
+    # The title is the key when the caller does not pass one, so the same
+    # command replaces its tab instead of adding another.
+    slot_text = stable_slot(slot_text, title)
+    notes: list[str] = []
+    if explanations is None:
+        notes = [""] * len(clean_labels)
+    else:
+        if not isinstance(explanations, list) or len(explanations) != len(clean_labels):
+            raise SecurityError("explanations must be an array the same length as labels.")
+        for i, note in enumerate(explanations):
+            notes.append(require_string(str(note or ""), f"explanations[{i}]", allow_empty=True, max_chars=96))
+
     out: dict[str, Any] = {
         "title": title,
         "subtitle": subtitle,
@@ -209,6 +236,8 @@ def validate_chart_args(
         "chart_type": chart_type,
         "labels": clean_labels,
         "values": clean_values,
+        "slot": slot_text,
+        "explanations": notes,
     }
     if device_id is not None:
         out["device_id"] = device_id

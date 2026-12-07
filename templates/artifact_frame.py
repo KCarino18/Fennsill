@@ -14,6 +14,10 @@ from pathlib import Path
 
 WIDTH = 800
 HEIGHT = 480
+PAGE_MAX_W = 1600
+PAGE_MAX_H = 2880
+PAGE_PIXELS = WIDTH * PAGE_MAX_H
+JPEG_FILE_MAX = 512 * 1024
 ROW_BYTES = WIDTH // 8
 FRAME_BYTES = ROW_BYTES * HEIGHT
 THRESHOLD = 128
@@ -90,7 +94,26 @@ def _extract_styles(doc: str) -> str:
     return "\n".join(m.group(0) for m in _STYLE_RE.finditer(doc))
 
 
-def wrap_page(html=None, svg=None):
+def normalize_page_size(width=None, height=None):
+    """800x480 unless a touch push explicitly asks for a larger page."""
+    if width is None and height is None:
+        return WIDTH, HEIGHT
+    if width is None:
+        width = WIDTH
+    if height is None:
+        height = HEIGHT
+    if isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int):
+        raise ValueError("width and height must be integers.")
+    if width % 8 or height % 8:
+        raise ValueError("width and height must be multiples of 8.")
+    if width < WIDTH or width > PAGE_MAX_W or height < HEIGHT or height > PAGE_MAX_H:
+        raise ValueError("width must be 800 to 1600 and height 480 to 2880.")
+    if width * height > PAGE_PIXELS:
+        raise ValueError("Page is too large. Stay within 800 by 2880 pixels.")
+    return width, height
+
+
+def wrap_page(html=None, svg=None, width=WIDTH, height=HEIGHT):
     has_html = isinstance(html, str) and html.strip()
     has_svg = isinstance(svg, str) and svg.strip()
     if has_html and has_svg:
@@ -114,14 +137,14 @@ def wrap_page(html=None, svg=None):
             if extra_styles:
                 extra_styles += "\n<style>#root{display:contents}</style>"
         return SHELL.format(
-            csp=CSP, width=WIDTH, height=HEIGHT, body=body, extra_styles=extra_styles
+            csp=CSP, width=width, height=height, body=body, extra_styles=extra_styles
         )
     if has_svg:
         body = _size_ok(svg.strip(), "svg")
         if not body.lower().startswith("<svg"):
-            body = f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}">{body}</svg>'
+            body = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{body}</svg>'
         return SHELL.format(
-            csp=CSP, width=WIDTH, height=HEIGHT, body=body, extra_styles=""
+            csp=CSP, width=width, height=height, body=body, extra_styles=""
         )
     raise ValueError("Pass the Claude Artifact as html or svg.")
 
@@ -280,7 +303,7 @@ def _allow_request(route):
     route.abort()
 
 
-def _shot_png(page_html):
+def _shot_png(page_html, image_type="png", width=WIDTH, height=HEIGHT):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -333,7 +356,7 @@ def _shot_png(page_html):
         browser = playwright.chromium.launch(**launch_kwargs)
         try:
             context = browser.new_context(
-                viewport={"width": WIDTH, "height": HEIGHT},
+                viewport={"width": width, "height": height},
                 device_scale_factor=1,
                 java_script_enabled=False,
                 bypass_csp=False,
@@ -348,7 +371,10 @@ def _shot_png(page_html):
             page.route("**/*", _allow_request)
             page.on("dialog", lambda dialog: dialog.dismiss())
             page.set_content(page_html, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-            png = page.screenshot(type="png", full_page=False, timeout=RENDER_TIMEOUT_MS)
+            shot_kwargs = {"type": image_type, "full_page": False, "timeout": RENDER_TIMEOUT_MS}
+            if image_type == "jpeg":
+                shot_kwargs["quality"] = 80
+            png = page.screenshot(**shot_kwargs)
             context.close()
             return png
         finally:
@@ -358,6 +384,45 @@ def _shot_png(page_html):
 def artifact_to_frame(html=None, svg=None, screenshot=_shot_png):
     page_html = wrap_page(html=html, svg=svg)
     return png_to_frame(screenshot(page_html))
+
+
+def _baseline_jpeg(blob, width, height):
+    """Baseline 4:4:4 JPEG at the requested page size, at most 512KB."""
+    import io
+
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(blob))
+    if image.size != (width, height):
+        raise ValueError(
+            f"Color page rendered at {image.size[0]}x{image.size[1]}, expected {width}x{height}."
+        )
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    for quality in (85, 75, 65, 55):
+        out = io.BytesIO()
+        image.save(
+            out,
+            format="JPEG",
+            quality=quality,
+            subsampling=0,
+            progressive=False,
+            optimize=True,
+        )
+        data = out.getvalue()
+        if data.startswith(b"\xff\xd8") and len(data) <= JPEG_FILE_MAX:
+            return data
+    raise ValueError("Color page JPEG is larger than 512KB.")
+
+
+def artifact_to_jpeg(html=None, svg=None, width=None, height=None):
+    """Color-panel page. The e-ink path keeps artifact_to_frame."""
+    page_w, page_h = normalize_page_size(width, height)
+    page_html = wrap_page(html=html, svg=svg, width=page_w, height=page_h)
+    blob = _shot_png(page_html, image_type="jpeg", width=page_w, height=page_h)
+    if not blob or not blob.startswith(b"\xff\xd8"):
+        raise ValueError("Color page did not render to a JPEG.")
+    return _baseline_jpeg(blob, page_w, page_h)
 
 
 def write_preview(frame, path):

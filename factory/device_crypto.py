@@ -14,6 +14,9 @@ DEFAULT_MASTER_PATH = ROOT / "master.key"
 LEDGER_PATH = ROOT / "ledger" / "devices.csv"
 
 SERIAL_RE = re.compile(r"^FS-\d{4}-\d{6}$")
+MODEL_EINK = "FS-EK7"
+MODEL_COLOR = "FS-CT7"
+MODELS = (MODEL_EINK, MODEL_COLOR)
 
 
 def ensure_master(path: Path | None = None) -> Path:
@@ -74,6 +77,26 @@ def next_box_serial(ledger: Path | None = None, when: datetime | None = None) ->
     return f"{prefix}{seq:06d}"
 
 
+def _ensure_ledger(path: Path) -> None:
+    header = "box_serial,device_id,key_fingerprint,fw_version,port,model,provisioned_at_utc"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+        path.write_text(header + "\n", encoding="utf-8")
+        return
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if lines and "model" in lines[0].split(","):
+        return
+    rewritten = [header]
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        parts = line.split(",")
+        if len(parts) >= 6:
+            parts.insert(5, "")
+        rewritten.append(",".join(parts))
+    path.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+
+
 def append_ledger(
     *,
     serial: str,
@@ -81,20 +104,16 @@ def append_ledger(
     key_fp: str,
     fw_version: str,
     port: str,
+    model: str = MODEL_EINK,
     secret_hex: str | None = None,
     ledger: Path | None = None,
     secrets_ledger: Path | None = None,
 ) -> None:
     path = ledger or LEDGER_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.is_file():
-        path.write_text(
-            "box_serial,device_id,key_fingerprint,fw_version,port,provisioned_at_utc\n",
-            encoding="utf-8",
-        )
+    _ensure_ledger(path)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(f"{serial},{device_id},{key_fp},{fw_version},{port},{stamp}\n")
+        fh.write(f"{serial},{device_id},{key_fp},{fw_version},{port},{model},{stamp}\n")
     if secret_hex:
         sec = secrets_ledger or (path.parent / "device_secrets.csv")
         if not sec.is_file():

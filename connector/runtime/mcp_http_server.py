@@ -89,12 +89,21 @@ def push_chart(
 
 
 @server.tool(description=PUSH_ARTIFACT)
-def push_artifact(html: str | None = None, svg: str | None = None) -> str:
+def push_artifact(
+    html: str | None = None,
+    svg: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> str:
     args: dict[str, Any] = {}
     if html:
         args["html"] = html
     if svg:
         args["svg"] = svg
+    if width is not None:
+        args["width"] = width
+    if height is not None:
+        args["height"] = height
     return _run("push_artifact", args)
 
 

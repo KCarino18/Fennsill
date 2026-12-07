@@ -4,7 +4,22 @@
 <meta charset="utf-8">
 <title>FennSill V1 Plan</title>
 <style>
-  @page { size: letter; margin: 0; }
+  @page {
+    size: letter;
+    margin: 0.58in 0.68in 0.62in 0.68in;
+    @bottom-left {
+      content: "23 November 2026  ·  v0.1.27";
+      font-family: "Segoe UI", sans-serif;
+      font-size: 8pt;
+      color: #444;
+    }
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-family: "Segoe UI", sans-serif;
+      font-size: 8pt;
+      color: #444;
+    }
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
@@ -98,6 +113,7 @@
     margin: 0 0 8px;
     background: #fff;
   }
+  table.sheet thead { display: table-header-group; }
   table.sheet th {
     text-align: left;
     font-size: 7.5pt;
@@ -198,13 +214,13 @@
 <p>That path, on a PC you do not remote into, is V1. The access window is 30 days from the first MCP call after a real Agent heartbeat. You renew it. 31 December is for the open cards in the next section, not for grayscale, Wi-Fi, macOS, or Shopify.</p>
 <p>KC owns the December rows. If SO or TW are other people, the ROLES card splits Device and Buyer path. The factory master key stays offline.</p>
 
-<section class="break">
-  <h2>Check these off</h2>
+<section>
+  <h2 class="follow">Check these off</h2>
   <p class="lede">The feature is already in the firmware, the cloud, or the Windows apps. Check the card.</p>
   
 <table class="sheet">
   <thead><tr><th>Id</th><th>Card</th><th>Why it is done</th></tr></thead>
-  <tbody><tr><td class="id">MS-10</td><td>Make decision on infrastructure</td><td>MS-10 is checked, and the four child cards below are checked with the same sentences</td></tr><tr><td class="id">SM-145</td><td>Decide local vs hosted (or both) and write it up</td><td>The card says: V1 is hosted only</td></tr><tr><td class="id">SM-146</td><td>Decide push vs pull for content delivery</td><td>The card says: V1 is USB push via the Agent</td></tr><tr><td class="id">SM-147</td><td>Security model for hosted mode</td><td>The card quotes those four sentences, and MS-12 uses the same sentences as the engineering input to counsel</td></tr><tr><td class="id">SM-148</td><td>Pick the hosted stack</td><td>The card says: keep our cloud process and SQLite through the pilot</td></tr><tr><td class="id">MS-13</td><td>MCP structure</td><td>MS-13 and SM-049 are checked with that URL, that header, and that tool list</td></tr><tr><td class="id">SM-049</td><td>Build an MCP connector so any authorized model can push</td><td>A model other than Claude can push a page with the same URL and the same header</td></tr><tr><td class="id">FN-030</td><td>Send a READY and firmware version handshake on every USB connect</td><td>The card is checked</td></tr><tr><td class="id">FN-032</td><td>Chunked transfer with per-chunk ACK and checksum</td><td>The design card is checked</td></tr><tr><td class="id">FN-035</td><td>Over-the-air firmware updates</td><td>The mechanism card is checked</td></tr><tr><td class="id">MS-14</td><td>Domain</td><td>MS-14 is checked: the product host is https://mcp.fennsill.com</td></tr></tbody>
+  <tbody><tr><td class="id">MS-10</td><td>Make decision on infrastructure</td><td>Hosted MCP is what buyers install. The local host app is deprecated.</td></tr><tr><td class="id">SM-145</td><td>Decide local vs hosted (or both) and write it up</td><td>V1 is hosted only. The buyer does not run a server.</td></tr><tr><td class="id">SM-146</td><td>Decide push vs pull for content delivery</td><td>The Agent pulls the job and pushes the frame over USB.</td></tr><tr><td class="id">SM-147</td><td>Security model for hosted mode</td><td>Device key, account bearer, and the storage rules are how the server behaves.</td></tr><tr><td class="id">SM-148</td><td>Pick the hosted stack</td><td>One cloud process serves the site and /mcp, on SQLite.</td></tr><tr><td class="id">MS-13</td><td>MCP structure</td><td>One URL, one bearer header, and the current tool list.</td></tr><tr><td class="id">SM-049</td><td>Build an MCP connector so any authorized model can push</td><td>list_panels, push_artifact, and start_live_update are live.</td></tr><tr><td class="id">FN-030</td><td>Send a READY and firmware version handshake on every USB connect</td><td>The panel sends READY, version, id, and serial on connect.</td></tr><tr><td class="id">FN-032</td><td>Chunked transfer with per-chunk ACK and checksum</td><td>1024-byte chunks, a CRC on each chunk, ACK or NAK.</td></tr><tr><td class="id">FN-035</td><td>Over-the-air firmware updates</td><td>Signed update, with install and skip on the panel buttons.</td></tr><tr><td class="id">MS-14</td><td>Domain</td><td>Desk, Factory, and the Agent already use mcp.fennsill.com.</td></tr></tbody>
 </table>
 <h2 class="follow">Leave these unchecked</h2>
 <p class="lede">The program is partway there. The card is done only when the missing piece exists.</p>

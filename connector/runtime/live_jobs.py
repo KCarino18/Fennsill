@@ -146,17 +146,40 @@ h1{{margin:0;font-size:28px;letter-spacing:.12em;text-transform:uppercase}}
 </div></body></html>"""
 
 
+def _push_live(html: str, title: str, kind: str, source: str) -> dict:
+    """Refresh one tab. The feed kind is the key, so the next tick replaces it."""
+    try:
+        from panel_ports import read_plugged_model
+
+        model = read_plugged_model()
+    except Exception:
+        model = None
+    if model == "FS-CT7":
+        import sys
+
+        sys.path.insert(0, str(ROOT / "firmware"))
+        from artifact_frame import artifact_to_jpeg
+        from deck_push import push_deck_blob
+        from usb_protocol import pack_deck_jpeg, stable_slot
+
+        slot = stable_slot(kind=kind, title=title)
+        jpeg = artifact_to_jpeg(html=html)
+        push_deck_blob(pack_deck_jpeg(slot=slot, title=title, jpeg=jpeg))
+        return {"ok": True, "pushed": True, "model": "FS-CT7", "slot": slot}
+    return intake_page(html=html, title=title, source=source, push=True)
+
+
 def run_job(job: dict) -> dict:
     kind = job.get("kind")
     if kind == "nfl_scores":
         data = fetch_json(ESPN_NFL)
         html = render_nfl_html(data)
-        return intake_page(html=html, title=job.get("title") or "NFL scores", source="live-nfl", push=True)
+        return _push_live(html, job.get("title") or "NFL scores", kind, "live-nfl")
     if kind == "counter":
         n = int(job.get("count") or 0) + 1
         job["count"] = n
         html = render_counter_html(n, str(job.get("title") or "Counter"))
-        return intake_page(html=html, title=job.get("title") or "Counter", source="live-counter", push=True)
+        return _push_live(html, job.get("title") or "Counter", kind, "live-counter")
     raise ValueError(f"Unknown job kind: {kind}")
 
 

@@ -13,6 +13,7 @@ public sealed class MainForm : Form
     readonly Button _refreshBtn = new();
     readonly Button _checkBtn = new();
     readonly Button _flashBtn = new();
+    readonly ComboBox _model = new();
     readonly Label _checkStatus = new();
     readonly TextBox _log = new();
     readonly string _repoRoot;
@@ -20,6 +21,7 @@ public sealed class MainForm : Form
 
     List<JsonElement> _targets = new();
     string? _checkedPort;
+    string? _checkedModel;
     bool _busy;
 
     public MainForm()
@@ -29,7 +31,7 @@ public sealed class MainForm : Form
 
         Text = "FennSill Factory";
         Width = 720;
-        Height = 560;
+        Height = 620;
         MinimumSize = new Size(640, 480);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(28, 28, 28);
@@ -47,7 +49,7 @@ public sealed class MainForm : Form
         };
         var subtitle = new Label
         {
-            Text = "Select the e-ink panel → Check → Flash. Wipes TRMNL, installs Fennsill.",
+            Text = "Select the panel → Check → choose FS-EK7 or FS-CT7 → Flash.",
             AutoSize = true,
             MaximumSize = new Size(650, 0),
             Location = new Point(24, 58),
@@ -59,7 +61,11 @@ public sealed class MainForm : Form
         _devices.DropDownStyle = ComboBoxStyle.DropDownList;
         _devices.Width = 500;
         _devices.Location = new Point(16, 32);
-        _devices.SelectedIndexChanged += (_, _) => ClearCheck();
+        _devices.SelectedIndexChanged += (_, _) =>
+        {
+            ClearCheck();
+            ApplyModelForSelection();
+        };
         _refreshBtn.Text = "Refresh";
         _refreshBtn.Width = 100;
         _refreshBtn.Location = new Point(530, 30);
@@ -81,17 +87,23 @@ public sealed class MainForm : Form
         checkBox.Controls.Add(_checkBtn);
         checkBox.Controls.Add(_checkStatus);
 
-        var flashBox = MakeGroup("3. Flash", 24, 314, 656, 88);
+        var flashBox = MakeGroup("3. Flash", 24, 314, 656, 120);
+        _model.DropDownStyle = ComboBoxStyle.DropDownList;
+        _model.Width = 280;
+        _model.Location = new Point(16, 28);
+        _model.Items.AddRange(new object[] { "FS-EK7  e-ink", "FS-CT7  color touch" });
+        _model.SelectedIndex = 0;
         _flashBtn.Text = "Flash Fennsill";
         _flashBtn.Width = 624;
-        _flashBtn.Height = 48;
-        _flashBtn.Location = new Point(16, 26);
+        _flashBtn.Height = 40;
+        _flashBtn.Location = new Point(16, 64);
         _flashBtn.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
         _flashBtn.Enabled = false;
         _flashBtn.BackColor = Color.FromArgb(45, 110, 70);
         _flashBtn.ForeColor = Color.White;
         _flashBtn.FlatStyle = FlatStyle.Flat;
         _flashBtn.Click += async (_, _) => await FlashAsync();
+        flashBox.Controls.Add(_model);
         flashBox.Controls.Add(_flashBtn);
 
         _log.Multiline = true;
@@ -100,7 +112,7 @@ public sealed class MainForm : Form
         _log.BackColor = Color.FromArgb(18, 18, 18);
         _log.ForeColor = Color.FromArgb(210, 210, 210);
         _log.BorderStyle = BorderStyle.FixedSingle;
-        _log.Location = new Point(24, 416);
+        _log.Location = new Point(24, 448);
         _log.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         _log.Width = 656;
         _log.Height = 90;
@@ -152,6 +164,34 @@ public sealed class MainForm : Form
         if (_targets[_devices.SelectedIndex].TryGetProperty("port", out var p))
             return p.GetString();
         return null;
+    }
+
+    string SelectedModel()
+    {
+        var text = _model.SelectedItem as string ?? "FS-EK7  e-ink";
+        return text.StartsWith("FS-CT7", StringComparison.Ordinal) ? "FS-CT7" : "FS-EK7";
+    }
+
+    string? SelectedKind()
+    {
+        if (_devices.SelectedIndex < 0 || _devices.SelectedIndex >= _targets.Count)
+            return null;
+        return _targets[_devices.SelectedIndex].TryGetProperty("kind", out var k) ? k.GetString() : null;
+    }
+
+    void ApplyModelForSelection()
+    {
+        var kind = SelectedKind();
+        if (kind is not ("color_uart" or "color"))
+            return;
+        for (var i = 0; i < _model.Items.Count; i++)
+        {
+            if (_model.Items[i] is string text && text.StartsWith("FS-CT7", StringComparison.Ordinal))
+            {
+                _model.SelectedIndex = i;
+                return;
+            }
+        }
     }
 
     async Task RefreshDevicesAsync()
@@ -227,7 +267,7 @@ public sealed class MainForm : Form
         Log($"CHECK {port}");
         try
         {
-            var (code, stdout, stderr) = await RunPythonAsync(new[] { "provision.py", "--check", "--port", port, "--json" });
+            var (code, stdout, stderr) = await RunPythonAsync(new[] { "provision.py", "--check", "--port", port, "--model", SelectedModel(), "--json" });
             if (code != 0 || string.IsNullOrWhiteSpace(stdout))
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? "Check failed." : stderr.Trim());
 
@@ -236,8 +276,9 @@ public sealed class MainForm : Form
             var kind = target.TryGetProperty("kind", out var k) ? k.GetString() : "?";
             var reason = target.TryGetProperty("reason", out var r) ? r.GetString() : "";
             _checkedPort = port;
+            _checkedModel = SelectedModel();
             _flashBtn.Enabled = true;
-            _checkStatus.Text = $"OK — {port} is a Fennsill e-ink / XIAO panel.\n{kind}: {reason}";
+            _checkStatus.Text = $"OK — {port} for {_checkedModel}.\n{kind}: {reason}";
             _checkStatus.ForeColor = Color.FromArgb(120, 200, 140);
             Log($"CHECK OK [{kind}] {reason}");
         }
@@ -260,16 +301,17 @@ public sealed class MainForm : Form
     {
         if (_busy) return;
         var port = SelectedPort();
-        if (string.IsNullOrEmpty(port) || !string.Equals(port, _checkedPort, StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(port) || !string.Equals(port, _checkedPort, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(SelectedModel(), _checkedModel, StringComparison.Ordinal))
         {
-            MessageBox.Show(this, "Run Check on the selected device first.", "Fennsill Factory", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "Run Check on the selected device and model first.", "Fennsill Factory", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             _flashBtn.Enabled = false;
             return;
         }
 
         var confirm = MessageBox.Show(
             this,
-            $"Erase chip on {port} and install Fennsill?\n\nThis wipes TRMNL / stock firmware.",
+            $"Erase chip on {port} and install {SelectedModel()}?\n\nThis wipes the firmware that is on the board.",
             "Flash panel?",
             MessageBoxButtons.OKCancel,
             MessageBoxIcon.Warning);
@@ -280,7 +322,7 @@ public sealed class MainForm : Form
         Log($"FLASH {port} (erase + Fennsill)");
         try
         {
-            var (code, stdout, stderr) = await RunPythonAsync(new[] { "provision.py", "--port", port, "--json" }, longTimeout: true);
+            var (code, stdout, stderr) = await RunPythonAsync(new[] { "provision.py", "--port", port, "--model", SelectedModel(), "--json" }, longTimeout: true);
             if (code != 0)
                 throw new InvalidOperationException(TrimErr(stdout, stderr));
 

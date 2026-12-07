@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -74,6 +75,19 @@ class DisplayQueueTests(unittest.TestCase):
         self.assertEqual(self.dq.list_items(), [])
         self.assertFalse(preview.is_file())
         self.assertFalse(frame.is_file())
+
+    def test_remove_showing_keeps_waiting_and_bumps_generation(self):
+        a = self.dq.append_item(job_id="j1", title="Showing", hold_sec=60, frame=self.frame)
+        b = self.dq.append_item(job_id="j2", title="Next", hold_sec=60, frame=self.frame)
+        c = self.dq.append_item(job_id="j3", title="Third", hold_sec=60, frame=self.frame)
+        self.dq.mark_showing(a["id"], held_until=time.time() + 300)
+        gen_before = self.dq.queue_generation()
+        removed = self.dq.remove_item(a["id"])
+        self.assertEqual(removed["id"], a["id"])
+        items = self.dq.list_items()
+        self.assertEqual([i["id"] for i in items], [b["id"], c["id"]])
+        self.assertEqual(items[0]["status"], self.dq.STATUS_WAITING)
+        self.assertEqual(self.dq.queue_generation(), gen_before + 1)
 
     def test_hold_clamp_and_mark_showing(self):
         self.assertEqual(self.dq.clamp_hold_sec(-5), 0)

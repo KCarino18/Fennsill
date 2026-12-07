@@ -30,7 +30,7 @@ function Sync-Tree([string]$src, [string]$dst) {
   New-Item -ItemType Directory -Force -Path $dst | Out-Null
   Get-ChildItem -LiteralPath $src -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
     $rel = $_.FullName.Substring($src.Length).TrimStart('\', '/')
-    if ($rel -match '(^|\\|/)(__pycache__|browsers|pages|inbox)(\\|/|$)') { return }
+    if ($rel -match '(^|\\|/)(__pycache__|browsers|pages|inbox|\.pio)(\\|/|$)') { return }
     if ($_.Name -like '_debug_*') { return }
     $target = Join-Path $dst $rel
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null

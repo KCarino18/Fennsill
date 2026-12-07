@@ -7,11 +7,26 @@ see the same call patterns.
 from __future__ import annotations
 
 CLOUD_INSTRUCTIONS = (
-    "Fennsill cloud pushes finished 800x480 black/white pages to the buyer's e-ink panel. "
-    "Workflow: (1) Call list_panels and copy device_id. "
+    "Fennsill pushes pages to the buyer's panel. Call list_panels and read model. "
+    "FS-EK7 (and a missing model) is the black-and-white e-ink panel: 800x480, hold_sec, "
+    "later pushes wait their turn. Ignore slot, width, and height. "
+    "FS-CT7 is the color touch panel: at most 5 tabs. Pass slot as the command name: "
+    "letters, digits, and hyphens only, at most 32 characters. "
+    "The same command, including a scheduled run, reuses that slot and replaces the tab. "
+    "A different command uses a different slot and adds a tab until 5 are full. "
+    "If you omit slot, the title becomes the key, and a title that changes on each run "
+    "adds another tab. "
+    "hold_sec is ignored, and the buyer swipes. Leave width and height unset unless the "
+    "user explicitly asks for a scrollable or larger page. Then set height above 480 "
+    "(multiple of 8, at most 2880), leave width at 800 unless they asked to scroll "
+    "sideways, and write the HTML or SVG at that same height so the page scrolls down. "
+    "A long list is still one tab at 800x480 unless they asked for that. "
+    "Workflow: (1) Call list_panels and copy device_id and model. "
     "(2) For graphs/charts from data points, call push_chart with title, labels, and values — "
-    "do not hand-write HTML for simple charts. "
+    "do not hand-write HTML for simple charts. On FS-CT7 pass slot (the command name) and "
+    "explanations[] aligned with labels. "
     "(3) For custom dashboards/layouts, call push_artifact with self-contained html (or svg). "
+    "Default is one 800x480 tab. "
     "(4) Only tell the user the screen updated when delivered=true. "
     "If delivered=false, report the error or call get_push_status with job_id. "
     "Offline at enqueue time is OK — the local Agent still delivers over USB. "
@@ -19,42 +34,78 @@ CLOUD_INSTRUCTIONS = (
 )
 
 LOCAL_INSTRUCTIONS = (
-    "Fennsill pushes finished 800x480 black/white pages to a USB e-ink panel. "
+    "Fennsill pushes pages to the USB panel. Call list_panels and read model. "
+    "FS-EK7 is black-and-white e-ink with hold_sec. Ignore slot, width, and height. "
+    "FS-CT7 is the color touch panel: at most 5 tabs. Pass slot as the command name: "
+    "letters, digits, and hyphens only, at most 32 characters. "
+    "The same command, including a scheduled run, reuses that slot and replaces the tab. "
+    "A different command uses a different slot and adds a tab until 5 are full. "
+    "If you omit slot, the title becomes the key, and a title that changes on each run "
+    "adds another tab. "
+    "hold_sec is ignored, and the buyer swipes. Leave width and height unset unless the "
+    "user explicitly asks for a scrollable or larger page. Then set height above 480 "
+    "(multiple of 8, at most 2880), leave width at 800 unless they asked to scroll "
+    "sideways, and write the HTML or SVG at that same height so the page scrolls down. "
+    "A long list is still one tab at 800x480 unless they asked for that. "
     "Workflow: (1) Call list_panels. "
     "(2) For graphs/charts from data points, call push_chart with title, labels, and values — "
-    "do not hand-write HTML for simple charts. "
+    "do not hand-write HTML for simple charts. On FS-CT7 pass slot (the command name). "
     "(3) For custom dashboards/layouts, call push_artifact with self-contained html (or svg). "
+    "Default is one 800x480 tab. "
     "(4) Confirm delivery from the tool result (delivered or pushed). "
     "Never create a web Artifact preview as a substitute for pushing to the panel."
 )
 
 LIST_PANELS_CLOUD = (
-    "Call this first. Lists e-ink panels linked to this MCP account and returns device_id "
-    "values you must pass to push tools. If panels is empty, the buyer must link the panel "
-    "on mcp.fennsill.com with the same account. If linked but never heartbeated, they must "
-    "paste a device key into Fennsill Desk and keep the Agent service running."
+    "Call this first. Lists panels linked to this MCP account. Each row has device_id and "
+    "model. model FS-EK7 is black-and-white e-ink. model FS-CT7 is the color touch panel. "
+    "A missing model is FS-EK7. Pass device_id to push tools and follow that row's model. "
+    "If panels is empty, the buyer must link the panel on mcp.fennsill.com with the same "
+    "account. If linked but never heartbeated, they must paste a device key into Fennsill "
+    "Desk and keep the Agent service running."
 )
 
 LIST_PANELS_LOCAL = (
-    "Call this first. Lists Fennsill e-ink panels plugged in over USB on this computer."
+    "Call this first. Lists the Fennsill panel plugged in over USB and returns its model. "
+    "FS-EK7 is black-and-white e-ink. FS-CT7 is the color touch panel."
 )
 
 PUSH_CHART = (
-    "Push a clean 800x480 black/white chart to the panel from structured data. "
-    "Use this whenever the user asks for a graph/chart/plot of data points — "
-    "do not hand-write HTML. Required: title, labels[], values[] (same length). "
-    "Optional chart_type: auto|bar|line|hbar|table (default auto). "
-    "Optional hold_sec: seconds to keep this page on the panel before the next "
-    "queued push starts (max 21600). Later pushes wait their turn in order."
+    "Push a chart from structured data. Read model from list_panels first. "
+    "FS-EK7: 800x480 black/white, optional hold_sec (max 21600) before the next "
+    "queued push. Ignore slot. FS-CT7: at most 5 tabs, one 800x480 screen. "
+    "Pass slot as the command name: letters, digits, and hyphens only, at most 32 "
+    "characters. The same command, including a scheduled run, "
+    "reuses that slot and replaces the tab. A different command uses a different "
+    "slot and adds a tab until 5 are full. If you omit slot, the title becomes the "
+    "key, and a title that changes on each run adds another tab. Optional explanations[] "
+    "is the same length as labels; a tap on a point shows the label, value, and note. "
+    "hold_sec is ignored on FS-CT7. Do not promise a timed page change on a touch panel. "
+    "Required: title, labels[], values[] (same length). "
+    "Optional chart_type: auto|bar|line|hbar|table (default auto)."
 )
 
 PUSH_ARTIFACT = (
-    "Push a custom 800x480 black/white self-contained HTML or SVG page to the panel. "
+    "Push a custom page. Default is one 800x480 tab. Leave width and height unset unless "
+    "the user explicitly asks for a scrollable or larger page. Then set height above 480 "
+    "(multiple of 8, at most 2880), leave width at 800 unless they asked to scroll "
+    "sideways, and write the HTML or SVG at that same height so the page scrolls down. "
+    "A long list is still one tab at 800x480 unless they asked for that. Width is 800 to "
+    "1600, height is 480 to 2880, both multiples of 8, and width times height stays within "
+    "800 by 2880. FS-EK7 renders it black and white, honors hold_sec, ignores width "
+    "and height, and always fits one screen. FS-CT7 renders it in color as one tab "
+    "and ignores hold_sec. Pass slot as the command name: letters, digits, and hyphens "
+    "only, at most 32 characters. The same command, including "
+    "a scheduled run, reuses that slot and replaces the tab. A different command uses "
+    "a different slot and adds a tab until 5 are full. If you omit slot, the title "
+    "becomes the key, and a title that changes on each run adds another tab. "
+    "A live feed is keyed by its kind, and "
+    "each refresh replaces that tab and stays one screen. "
+    "Point callouts are for push_chart, not this tool. "
     "Use only for custom dashboards/layouts — for simple graphs from data points, "
-    "prefer push_chart. No external URLs; inline CSS only; pure black/white high contrast. "
-    "Prefer html over svg for dashboards. Optional hold_sec: seconds to keep this page "
-    "on the panel before the next queued push starts (max 21600); later pushes wait "
-    "their turn. Only report success when delivered=true (cloud) or the tool confirms "
+    "prefer push_chart. No external URLs; inline CSS only. "
+    "Prefer html over svg for dashboards. Optional hold_sec on FS-EK7 only "
+    "(max 21600). Only report success when delivered=true (cloud) or the tool confirms "
     "the panel refresh. If status is queued/claimed, it is waiting in the panel queue."
 )
 
@@ -66,7 +117,8 @@ GET_PUSH_STATUS = (
 START_LIVE = (
     "Start a recurring live feed on the panel (keeps updating without the user pasting). "
     "Use for ongoing feeds like NFL scores — not for one-shot charts (use push_chart). "
-    "kind must be nfl_scores. Default interval_sec is 300."
+    "kind must be nfl_scores. Each refresh replaces that feed's tab and stays one screen. "
+    "Default interval_sec is 300."
 )
 
 STOP_LIVE = (
@@ -122,7 +174,24 @@ CHART_INPUT_PROPERTIES = {
         "type": "integer",
         "minimum": 0,
         "maximum": 21600,
-        "description": "Seconds to keep this page on the panel before the next queued push (default 0).",
+        "description": "FS-EK7 only. Seconds to keep this page before the next queued push (default 0). Ignored on FS-CT7.",
+    },
+    "slot": {
+        "type": "string",
+        "maxLength": 32,
+        "description": (
+            "FS-CT7 command name. Letters, digits, and hyphens only, at most 32 characters. "
+            "The same command, including a scheduled run, reuses this slot and replaces "
+            "that tab. A different command uses a different slot and adds a tab until 5 "
+            "are full. If you omit it, the title becomes the key, and a title that "
+            "changes on each run adds another tab. Ignored on FS-EK7."
+        ),
+    },
+    "explanations": {
+        "type": "array",
+        "maxItems": 24,
+        "items": {"type": "string", "maxLength": 96},
+        "description": "FS-CT7 notes, same length and order as labels. Empty string means no note.",
     },
 }
 
@@ -164,14 +233,21 @@ def local_tools_catalog() -> dict:
                             "type": "string",
                             "maxLength": 512000,
                             "description": (
-                                "Finished 800x480 self-contained HTML. Pure B/W, inline CSS, "
-                                "no external URLs."
+                                "Self-contained HTML, inline CSS, no external URLs. "
+                                "FS-EK7 is black and white and one 800x480 screen. "
+                                "FS-CT7 is color, and the canvas matches the size you request. "
+                                "Default canvas is 800x480. Set the canvas height above 480 "
+                                "only when the user asked for a scrollable or larger page."
                             ),
                         },
                         "svg": {
                             "type": "string",
                             "maxLength": 512000,
-                            "description": "Finished 800x480 self-contained SVG (same rules as html).",
+                            "description": (
+                                "Self-contained SVG, no external URLs. Same canvas rules as html. "
+                                "FS-EK7 is black and white and one 800x480 screen. "
+                                "FS-CT7 is color, and the canvas matches the size you request."
+                            ),
                         },
                         "hold_sec": {
                             "type": "integer",
@@ -179,7 +255,41 @@ def local_tools_catalog() -> dict:
                             "maximum": 21600,
                             "description": (
                                 "Seconds to keep this page on the panel before the next "
-                                "queued push (default 0)."
+                                "queued push (default 0). Ignored on FS-CT7."
+                            ),
+                        },
+                        "width": {
+                            "type": "integer",
+                            "minimum": 800,
+                            "maximum": 1600,
+                            "description": (
+                                "FS-CT7 page width. Omit it unless the user asked to scroll "
+                                "sideways. Default 800. Multiple of 8, at most 1600. "
+                                "Ignored on FS-EK7."
+                            ),
+                        },
+                        "height": {
+                            "type": "integer",
+                            "minimum": 480,
+                            "maximum": 2880,
+                            "description": (
+                                "FS-CT7 page height. Omit it unless the user explicitly asked "
+                                "for a scrollable or larger page. Then set it above 480, a "
+                                "multiple of 8, at most 2880, and write the HTML or SVG at "
+                                "that same height. Ignored on FS-EK7."
+                            ),
+                        },
+                        "slot": {
+                            "type": "string",
+                            "maxLength": 32,
+                            "description": CHART_INPUT_PROPERTIES["slot"]["description"],
+                        },
+                        "title": {
+                            "type": "string",
+                            "maxLength": 80,
+                            "description": (
+                                "Page title shown on the panel. On FS-CT7 the tab key is "
+                                "slot, not this title."
                             ),
                         },
                     },

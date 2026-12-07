@@ -38,6 +38,7 @@ from panel_ports import (  # noqa: E402
     confirmed_panels,
     list_candidate_ports,
     panel_absence_message,
+    read_plugged_model,
     scan_panels,
 )
 from pull_tools import load_catalog  # noqa: E402
@@ -207,9 +208,27 @@ def call_tool(name, arguments, link=None):
             pass
         # #endregion
         if len(candidates) == 1:
+            model = read_plugged_model()
+            if model is None:
+                return {
+                    "panels": [
+                        {
+                            "port": candidates[0]["port"],
+                            "description": candidates[0].get("description", ""),
+                        }
+                    ],
+                    "busy": [candidates[0]["port"]],
+                    "silent": [],
+                    "note": "The panel port is busy or did not answer READY. Retry before pushing.",
+                }
             return {
                 "panels": [
-                    {"port": candidates[0]["port"], "description": candidates[0].get("description", "")}
+                    {
+                        "port": candidates[0]["port"],
+                        "description": candidates[0].get("description", ""),
+                        "model": model,
+                        "touch": 1 if model == "FS-CT7" else 0,
+                    }
                 ],
                 "busy": [],
                 "silent": [],
@@ -243,7 +262,33 @@ def call_tool(name, arguments, link=None):
             unit=str(arguments.get("unit") or ""),
             subtitle=str(arguments.get("subtitle") or ""),
             require_device_id=False,
+            slot=str(arguments.get("slot") or ""),
+            explanations=arguments.get("explanations"),
         )
+        if link is None:
+            plugged = read_plugged_model()
+            if plugged is None:
+                return {
+                    "delivered": False,
+                    "pushed": False,
+                    "error": "Panel port is busy or did not answer. Retry.",
+                }
+            if plugged == "FS-CT7":
+                from deck_push import push_deck_blob
+                from usb_protocol import pack_deck_chart
+
+                blob = pack_deck_chart(
+                    slot=clean["slot"],
+                    title=clean["title"],
+                    chart_type=clean["chart_type"],
+                    unit=clean["unit"],
+                    subtitle=clean["subtitle"],
+                    labels=clean["labels"],
+                    values=clean["values"],
+                    explanations=clean["explanations"],
+                )
+                push_deck_blob(blob)
+                return {"delivered": True, "pushed": True, "model": "FS-CT7", "slot": clean["slot"]}
         html = render_chart_html(
             title=clean["title"],
             labels=clean["labels"],
@@ -253,6 +298,34 @@ def call_tool(name, arguments, link=None):
             subtitle=clean["subtitle"],
         )
         return call_tool("push_artifact", {"html": html}, link=link)
+
+    if name == "push_artifact" and link is None:
+        plugged = read_plugged_model()
+        if plugged is None:
+            return {
+                "delivered": False,
+                "pushed": False,
+                "error": "Panel port is busy or did not answer. Retry.",
+            }
+        if plugged == "FS-CT7":
+            from artifact_frame import artifact_to_jpeg, normalize_page_size
+            from deck_push import push_deck_blob
+            from usb_protocol import pack_deck_jpeg
+
+            page_w, page_h = normalize_page_size(arguments.get("width"), arguments.get("height"))
+            jpeg = artifact_to_jpeg(
+                html=arguments.get("html"),
+                svg=arguments.get("svg"),
+                width=page_w,
+                height=page_h,
+            )
+            from usb_protocol import stable_slot
+
+            title = str(arguments.get("title") or "")
+            slot = stable_slot(arguments.get("slot") or "", title)
+            blob = pack_deck_jpeg(slot=slot, title=title, jpeg=jpeg)
+            push_deck_blob(blob)
+            return {"delivered": True, "pushed": True, "model": "FS-CT7", "slot": slot}
 
     if name == "push_artifact":
         # #region agent log

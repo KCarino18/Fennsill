@@ -43,6 +43,48 @@ def answered_ready(buffer):
     return READY_RE.search(buffer) is not None
 
 
+def normalize_model(value):
+    text = str(value or "").strip().upper()
+    if text == "FS-CT7":
+        return "FS-CT7"
+    return "FS-EK7"
+
+
+_LAST_READY = {}
+
+
+def last_ready():
+    """Fields from the last successful HELLO. Unchanged when the port is busy."""
+    return dict(_LAST_READY)
+
+
+def read_plugged_model(timeout=1.2):
+    """HELLO the single USB panel and return FS-EK7 or FS-CT7.
+
+    Returns None when the port is missing, busy, or did not answer. A parsed
+    READY line with no model is FS-EK7. None must not be stored as e-ink.
+    """
+    global _LAST_READY
+    candidates = list_candidate_ports()
+    if len(candidates) != 1:
+        return None
+    port = candidates[0]["port"]
+    try:
+        ser = _default_open_port(port)
+    except Exception:
+        return None
+    try:
+        info = probe_fennsill(ser, timeout=timeout)
+    finally:
+        close = getattr(ser, "close", None)
+        if close:
+            close()
+    if not info:
+        return None
+    _LAST_READY = info
+    return normalize_model(info.get("model"))
+
+
 def parse_device_id(buffer):
     """Pull id=… from a READY or STATUS line if present."""
     match = re.search(rb"(?:READY|STATUS|ID)\b[^\n]*?\bid=([A-Za-z0-9]+)", buffer)
@@ -129,9 +171,12 @@ def probe_fennsill(ser, timeout=2.0) -> dict | None:
         if chunk:
             buffer += chunk
             if b"\n" in buffer and fennsill_ready_line(buffer):
-                text = buffer.decode("ascii", "replace")
+                # Ignore a READY line that is still arriving. Boot text already
+                # contains newlines, so a short "READY 1.3.0" must not win.
+                complete = buffer if buffer.endswith((b"\n", b"\r")) else buffer.rsplit(b"\n", 1)[0]
+                text = complete.decode("ascii", "replace")
                 for line in text.splitlines():
-                    if line.startswith("READY"):
+                    if line.startswith("READY ") and " id=" in line:
                         info = {"ready_line": line.strip()}
                         parts = line.split()
                         if len(parts) >= 2:
@@ -211,6 +256,16 @@ def list_factory_flash_targets(comports=None, open_port=None, timeout=2.0):
         # (stock TRMNL firmware, blank flash, or bootloader). FLASH will erase + replace.
         info["kind"] = "xiao_replace"
         info["reason"] = "XIAO ESP32-S3 panel (TRMNL/other firmware or blank — will wipe + install Fennsill)"
+        targets.append(info)
+    seen = {row.get("port") for row in targets}
+    for port in comports():
+        vid = getattr(port, "vid", None)
+        pid = getattr(port, "pid", None)
+        if vid != CH340_VID or pid != 0x55D3 or port.device in seen:
+            continue
+        info = _port_info(port)
+        info["kind"] = "color_uart"
+        info["reason"] = "Waveshare color panel UART (CH343). Choose FS-CT7 before Flash."
         targets.append(info)
     return targets
 

@@ -139,6 +139,17 @@ static const char *panelSerial() {
   return deviceId;
 }
 
+static const char *panelModel() {
+  // Factory write-once. Boards already in the field have no key and stay e-ink.
+  static char buf[40];
+  String saved = prefs.getString("model", "");
+  if (saved.length() > 0) {
+    saved.toCharArray(buf, sizeof(buf));
+    return buf;
+  }
+  return "FS-EK7";
+}
+
 static bool serialAllowed(const char *text) {
   size_t n = strlen(text);
   if (n < 4 || n > 32) return false;
@@ -166,7 +177,9 @@ static void printReady() {
   Serial.print(" id=");
   Serial.print(deviceId);
   Serial.print(" serial=");
-  Serial.println(panelSerial());
+  Serial.print(panelSerial());
+  Serial.print(" model=");
+  Serial.println(panelModel());
 }
 
 static int versionPart(const String &version, int index) {
@@ -449,6 +462,7 @@ static void checkForUpdate() {
   }
 
   String manifestUrl = prefs.getString("updates", DEFAULT_MANIFEST);
+  if (manifestUrl.indexOf("/color/") >= 0) manifestUrl = DEFAULT_MANIFEST;
   if (!manifestUrl.startsWith("https://")) {
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
@@ -527,6 +541,20 @@ static void handleLine(char *line) {
     Serial.println("OK");
     return;
   }
+  if (strncmp(line, "MODELSET ", 9) == 0) {
+    if (prefs.getString("model", "").length() > 0) {
+      Serial.println("ERR model locked");
+      return;
+    }
+    const char *value = line + 9;
+    if (!serialAllowed(value)) {
+      Serial.println("NAK 0");
+      return;
+    }
+    prefs.putString("model", value);
+    Serial.println("OK");
+    return;
+  }
   if (strcmp(line, "KEY?") == 0) {
     // Never dump the device key — only whether factory locked one in.
     Serial.print("KEY ");
@@ -577,7 +605,9 @@ static void handleLine(char *line) {
     Serial.print(" key=");
     Serial.print(prefs.getString("dkey", "").length() == 64 ? "1" : "0");
     Serial.print(" wifi=");
-    Serial.println(prefs.getString("ssid", "").length() ? "1" : "0");
+    Serial.print(prefs.getString("ssid", "").length() ? "1" : "0");
+    Serial.print(" model=");
+    Serial.println(panelModel());
     return;
   }
   if (strncmp(line, "WIFI ", 5) == 0) {
@@ -603,7 +633,7 @@ static void handleLine(char *line) {
   if (strncmp(line, "UPDATES ", 8) == 0) {
     String url = String(line + 8);
     url.trim();
-    if (!url.startsWith("https://")) {
+    if (!url.startsWith("https://") || url.indexOf("/color/") >= 0) {
       Serial.println("NAK 0");
       return;
     }
@@ -643,6 +673,8 @@ static void handleShow(uint32_t expected) {
   chunkTotal = 0;
 }
 
+static bool headerSkip = false;
+
 static void onByte(uint8_t byte) {
   repairMode = true;
   lastUsb = millis();
@@ -667,10 +699,18 @@ static void onByte(uint8_t byte) {
     if (got < 4) return;
     headerIsShow = memcmp(magic, "AFS1", 4) == 0;
     bool isChunk = memcmp(magic, "AFC1", 4) == 0;
+    headerSkip = false;
     if (!headerIsShow && !isChunk) {
-      rxPhase = RxPhase::Line;
-      lineLen = 0;
-      return;
+      // Color packets (AFC2/AFS2/AFD1/AFS3) are not for this glass. Skip the
+      // whole packet so the following bytes are not read as a command line.
+      bool knownShape = magic[0] == 'A' && magic[1] == 'F' && (magic[2] == 'S' || magic[2] == 'C' || magic[2] == 'D');
+      if (!knownShape) {
+        rxPhase = RxPhase::Line;
+        lineLen = 0;
+        return;
+      }
+      headerSkip = true;
+      headerIsShow = magic[2] == 'S';
     }
     headerNeed = headerIsShow ? 4 : 10;
     got = 0;
@@ -683,7 +723,21 @@ static void onByte(uint8_t byte) {
     if (headerIsShow) {
       uint32_t expected = read32(header);
       rxPhase = RxPhase::Line;
-      handleShow(expected);
+      if (!headerSkip) handleShow(expected);
+      headerSkip = false;
+      return;
+    }
+    if (headerSkip) {
+      uint16_t length = read16(header + 4);
+      headerSkip = false;
+      if (length == 0 || length > CHUNK_SIZE) {
+        rxPhase = RxPhase::Line;
+        return;
+      }
+      chunkLength = length;
+      got = 0;
+      headerSkip = true;
+      rxPhase = RxPhase::Body;
       return;
     }
     chunkIndex = read16(header);
@@ -703,6 +757,10 @@ static void onByte(uint8_t byte) {
   body[got++] = byte;
   if (got < chunkLength) return;
   rxPhase = RxPhase::Line;
+  if (headerSkip) {
+    headerSkip = false;
+    return;
+  }
   handleChunk();
 }
 

@@ -55,8 +55,17 @@ def wait_ready(ser, timeout=DEFAULT_READY_TIMEOUT):
             # Ignore lines that arrived before we asked.
             if hello_sent_at is None:
                 continue
-            if b"READY" in buffer and b"\n" in buffer[buffer.find(b"READY") :]:
-                return buffer.decode("ascii", "replace")
+            ready_at = buffer.find(b"READY ")
+            if ready_at >= 0 and b"\n" in buffer[ready_at:]:
+                # A reboot prints ESP-ROM before the new READY. Ignore a READY
+                # that was already in the port from before that reboot.
+                # A READY with no boot banner is the panel that is still running.
+                preamble = buffer[:ready_at]
+                rebooting = b"ESP-ROM" in buffer or b"NOT_FOUND" in buffer
+                if not rebooting or b"ESP-ROM" in preamble or b"NOT_FOUND" in preamble:
+                    return buffer.decode("ascii", "replace")
+                end = buffer.find(b"\n", ready_at)
+                buffer = buffer[end + 1 :]
             if len(buffer) > 4096:
                 buffer = buffer[-2048:]
         else:
@@ -72,22 +81,26 @@ def wait_ready(ser, timeout=DEFAULT_READY_TIMEOUT):
 
 def read_line(ser, timeout=8.0):
     deadline = time.time() + timeout
-    buffer = b""
+    buffer = getattr(ser, "_fennsill_buf", b"") or b""
     while time.time() < deadline:
+        if b"\n" in buffer:
+            line, _, buffer = buffer.partition(b"\n")
+            ser._fennsill_buf = buffer
+            return line.decode("ascii", "replace").strip()
         chunk = ser.read(ser.in_waiting or 1)
         if chunk:
             buffer += chunk
-            if b"\n" in buffer:
-                return buffer.decode("ascii", "replace").strip()
         else:
             time.sleep(0.01)
-    return buffer.decode("ascii", "replace").strip()
+    ser._fennsill_buf = buffer
+    return ""
 
 
 def open_panel(port):
     import serial
 
-    # Avoid an automatic chip reset when the COM port opens.
+    # DTR and RTS stay deasserted before open. Pulsing RTS on the color
+    # CH343 is the ESP reset: it reboots the panel and drops the touch deck.
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = 115200

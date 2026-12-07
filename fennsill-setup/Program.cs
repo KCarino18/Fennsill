@@ -88,13 +88,18 @@ static class Program
         TryStopService();
         RunSc($"stop {ServiceName}");
         Thread.Sleep(500);
+        // Quiet auto-update launches Setup while Desk is exiting — wait out locks.
+        WaitForDeskUnlocked(dest, TimeSpan.FromSeconds(45));
 
         CopyTree(payload, dest);
         foreach (var name in new[] { "Fennsill.exe", "FennsillDesk.exe", "FennsillAgent.exe" })
         {
             var src = Path.Combine(payload, name);
-            if (File.Exists(src))
-                File.Copy(src, Path.Combine(dest, name == "FennsillDesk.exe" ? "Fennsill.exe" : name), overwrite: true);
+            if (!File.Exists(src)) continue;
+            var target = Path.Combine(dest, name == "FennsillDesk.exe" ? "Fennsill.exe" : name);
+            CopyFileRetry(src, target, attempts: 20);
+            if (name == "FennsillDesk.exe")
+                CopyFileRetry(src, Path.Combine(dest, "FennsillDesk.exe"), attempts: 20);
         }
 
         EnsureCriticalFiles(dest);
@@ -595,6 +600,68 @@ static class Program
         if (!File.Exists(push) || !File.Exists(agent) || !File.Exists(ensure))
             throw new InvalidOperationException(
                 "Install payload is incomplete (missing push_page.py, cloud_agent.py, or ensure_runtime.py). Re-download FennsillSetup.");
+    }
+
+    static void WaitForDeskUnlocked(string dest, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var running = Process.GetProcesses()
+                .Where(p =>
+                {
+                    try
+                    {
+                        var n = p.ProcessName;
+                        return n.Equals("Fennsill", StringComparison.OrdinalIgnoreCase)
+                            || n.Equals("FennsillDesk", StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch { return false; }
+                })
+                .ToList();
+            foreach (var p in running)
+            {
+                try { p.Dispose(); } catch { /* ignore */ }
+            }
+            if (running.Count == 0)
+            {
+                // Also require the installed exes to be writable.
+                var locked = false;
+                foreach (var name in new[] { "Fennsill.exe", "FennsillDesk.exe" })
+                {
+                    var path = Path.Combine(dest, name);
+                    if (!File.Exists(path)) continue;
+                    try
+                    {
+                        using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    }
+                    catch (IOException)
+                    {
+                        locked = true;
+                        break;
+                    }
+                }
+                if (!locked) return;
+            }
+            Thread.Sleep(500);
+        }
+    }
+
+    static void CopyFileRetry(string src, string dst, int attempts)
+    {
+        for (var i = 0; i < attempts; i++)
+        {
+            try
+            {
+                File.Copy(src, dst, overwrite: true);
+                return;
+            }
+            catch (IOException) when (i < attempts - 1)
+            {
+                Thread.Sleep(500);
+            }
+        }
+        File.Copy(src, dst, overwrite: true);
     }
 
     static void CopyTree(string src, string dst)

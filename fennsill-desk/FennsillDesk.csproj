@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -7,7 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FennsillDesk</AssemblyName>
-    <Version>0.1.28</Version>
+    <Version>0.1.34</Version>
     <Product>FennSill</Product>
     <Company>FennSill</Company>
     <ApplicationIcon>fennsill.ico</ApplicationIcon>
@@ -21,7 +21,7 @@
   </PropertyGroup>
 
   <!-- Bundled payload so a lone Fennsill.exe download can self-install.
-       Top-level connector/*.py must be listed — runtime/** alone misses push_page.py
+       Top-level connector/*.py must be listed � runtime/** alone misses push_page.py
        (claimed cloud jobs then crash: No module named push_page). -->
   <ItemGroup>
     <Content Include="..\connector\*.py" Link="payload\connector\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />

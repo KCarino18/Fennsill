@@ -546,11 +546,112 @@ def run_job(job: dict) -> tuple[bool, str]:
     return push_queue_item(item)
 
 
+def _panel_model() -> str | None:
+    """HELLO the panel. None means busy, unplugged, or no READY — do not report that as e-ink."""
+    try:
+        from panel_ports import read_plugged_model
+
+        return read_plugged_model()
+    except Exception:
+        return None
+
+
+def _heartbeat_path() -> str:
+    model = _panel_model()
+    if model:
+        return "/api/agent/heartbeat?model=" + model
+    return "/api/agent/heartbeat"
+
+
+def deliver_color_job(job: dict) -> tuple[bool, str]:
+    """FS-CT7: one deck card, no hold timer. E-ink jobs never call this."""
+    import json
+
+    from deck_push import push_deck_blob
+    from security import SecurityError
+    from usb_protocol import pack_deck_chart, pack_deck_jpeg, stable_slot
+
+    try:
+        raw = job.get("payload")
+        if raw:
+            data = json.loads(raw)
+            title = data.get("title") or job.get("title") or ""
+            blob = pack_deck_chart(
+                slot=stable_slot(data.get("slot") or "", title),
+                title=title,
+                chart_type=data.get("chart_type") or "auto",
+                unit=data.get("unit") or "",
+                subtitle=data.get("subtitle") or "",
+                labels=data.get("labels") or [],
+                values=data.get("values") or [],
+                explanations=data.get("explanations") or [],
+            )
+        else:
+            from artifact_frame import artifact_to_jpeg
+
+            title = job.get("title") or ""
+            page_w = int(job.get("page_w") or 0)
+            page_h = int(job.get("page_h") or 0)
+            if page_w and page_h:
+                jpeg = artifact_to_jpeg(
+                    html=job.get("html"), svg=job.get("svg"), width=page_w, height=page_h
+                )
+            else:
+                jpeg = artifact_to_jpeg(html=job.get("html"), svg=job.get("svg"))
+            blob = pack_deck_jpeg(
+                slot=stable_slot(job.get("feed_kind") or "", title),
+                title=title,
+                jpeg=jpeg,
+            )
+        push_deck_blob(blob)
+        return True, ""
+    except (ValueError, json.JSONDecodeError) as exc:
+        append_push_log(f"color_fail {exc}")
+        return False, str(exc)
+    except SecurityError as exc:
+        text = str(exc)
+        # A full deck will fail the same way on every retry. Report it.
+        if text.startswith("Touch deck is full"):
+            append_push_log(f"color_fail {text}")
+            return False, text
+        append_push_log(f"color_retry {text}")
+        return False, "retry " + text
+    except Exception as exc:
+        append_push_log(f"color_retry {exc}")
+        return False, "retry " + str(exc)
+
+
+def _settle_color_job(token: str, job: dict) -> bool:
+    """Deliver a color card. A busy panel stays claimed and is retried; it is not failed."""
+    from deck_push import drop_pending_color, save_pending_color
+
+    job_id = str(job.get("job_id") or "")
+    save_pending_color(job)
+    ok, err = deliver_color_job(job)
+    if ok:
+        complete_cloud_job(token, job_id, ok=True, error="")
+        drop_pending_color(job_id)
+        return True
+    if err.startswith("retry "):
+        return False
+    complete_cloud_job(token, job_id, ok=False, error=err)
+    drop_pending_color(job_id)
+    return False
+
+
 def drain_cloud_jobs(token: str) -> int:
     """Claim cloud jobs into the local queue until empty or error. Returns count."""
     from display_queue import has_job
 
     claimed = 0
+    try:
+        from deck_push import pending_color_jobs
+
+        for waiting in pending_color_jobs():
+            if _settle_color_job(token, waiting):
+                claimed += 1
+    except Exception as exc:
+        append_push_log(f"color_pending {exc}")
     for _ in range(20):
         st, job = call("GET", "/api/agent/jobs/next", token)
         if st in (403, 429, 1010):
@@ -564,16 +665,38 @@ def drain_cloud_jobs(token: str) -> int:
         job_type = (job.get("job_type") or "push").strip().lower()
         print(f"claimed job {job_id}", flush=True)
         append_push_log(f"claimed job_id={job_id} title={job.get('title')!r}")
+        if job_type in ("live_start", "live_stop"):
+            try:
+                from live_jobs import run_job, stop_job, upsert_job
+
+                kind = str(job.get("feed_kind") or "")
+                if job_type == "live_stop":
+                    stop_job(kind or None)
+                else:
+                    live = upsert_job(
+                        kind=kind,
+                        interval_sec=int(job.get("interval_sec") or 300),
+                        title=str(job.get("title") or ""),
+                    )
+                    run_job(live)
+                complete_cloud_job(token, job_id, ok=True, error="")
+            except Exception as exc:
+                complete_cloud_job(token, job_id, ok=False, error=str(exc))
+            continue
         if job_type not in ("push", "artifact", ""):
             complete_cloud_job(
                 token, job_id, ok=False, error=f"unsupported job_type={job_type}"
             )
             continue
+        if (job.get("model") or "FS-EK7") == "FS-CT7" or job.get("payload"):
+            if _settle_color_job(token, job):
+                claimed += 1
+            continue
         if job_id and has_job(job_id):
             # Already in the local queue — keep cloud status claimed until shown.
             append_push_log(f"claim_already_queued job_id={job_id}")
             continue
-        call("GET", "/api/agent/heartbeat", token)
+        call("GET", _heartbeat_path(), token)
         ok, err = buffer_job_to_queue(job)
         if not ok:
             complete_cloud_job(token, job_id, ok=False, error=err)
@@ -603,7 +726,8 @@ def advance_local_queue(token: str) -> None:
 
     for _ in range(8):
         gen = queue_generation()
-        if gen != _HOLD_GENERATION:
+        desk_edited = gen != _HOLD_GENERATION
+        if desk_edited:
             append_push_log(f"queue_generation {_HOLD_GENERATION}->{gen} (desk edit)")
             _HOLD_GENERATION = gen
 
@@ -621,8 +745,11 @@ def advance_local_queue(token: str) -> None:
             except (TypeError, ValueError):
                 until = 0.0
             if until > now:
-                # Still holding — unless Desk removed/replaced this page.
-                return
+                if not desk_edited:
+                    # Still holding the same page.
+                    return
+                # Desk bumped generation (removed/replaced showing) — re-evaluate.
+                continue
             finish_head(item["id"])
             append_push_log(f"hold_done id={item.get('id')}")
             continue  # push next waiting item now
@@ -736,7 +863,7 @@ def main() -> int:
     idle_sleep = 5.0
     while True:
         token = load_device_token() or token
-        st, hb = call("GET", "/api/agent/heartbeat", token)
+        st, hb = call("GET", _heartbeat_path(), token)
         err_text = ""
         if isinstance(hb, dict):
             err_text = str(hb.get("error") or hb.get("message") or "")
@@ -768,6 +895,17 @@ def main() -> int:
                 time.sleep(min(45, 3 + fail_streak))
             continue
         fail_streak = 0
+
+        try:
+            from panel_ports import last_ready
+
+            seen = last_ready() or {}
+            if (seen.get("model") or "") == "FS-CT7":
+                from deck_push import restore_deck_after_boot
+
+                restore_deck_after_boot(str(seen.get("boot") or ""))
+        except Exception as exc:
+            append_push_log(f"deck_restore {exc}")
 
         drained = drain_cloud_jobs(token)
         if drained < 0:
