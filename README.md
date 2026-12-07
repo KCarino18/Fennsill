@@ -6,12 +6,12 @@ Cloud MCP uses **SQLite** -- **no SQL Server** required.
 
 ## One-click downloads (Windows)
 
-**Latest release: [v0.1.34](https://github.com/KCarino18/Fennsill/releases/tag/v0.1.34)** -- 2026-11-23
+**Latest release: [v0.1.35](https://github.com/KCarino18/Fennsill/releases/tag/v0.1.35)** -- 2026-12-07
 
 | What | Download |
 |------|----------|
-| **FennSill Setup** (Desk + Agent service -- run as Admin once) | [FennsillSetup.exe](https://github.com/KCarino18/Fennsill/releases/download/v0.1.34/FennsillSetup.exe) |
-| **FennSill Factory** (flasher -- manufacturing PC) | [FennsillFactory.exe](https://github.com/KCarino18/Fennsill/releases/download/v0.1.34/FennsillFactory.exe) |
+| **FennSill Setup** (Desk + Agent service -- run as Admin once) | [FennsillSetup.exe](https://github.com/KCarino18/Fennsill/releases/download/v0.1.35/FennsillSetup.exe) |
+| **FennSill Factory** (flasher -- manufacturing PC) | [FennsillFactory.exe](https://github.com/KCarino18/Fennsill/releases/download/v0.1.35/FennsillFactory.exe) |
 | **All releases** | [github.com/KCarino18/Fennsill/releases](https://github.com/KCarino18/Fennsill/releases) |
 
 **Panels ship already flashed.** Buyers only need Setup + account + MCP.
